@@ -164,13 +164,25 @@ int runAgentLoop(DWORD sessionId, bool isConsoleMode) {
     return 0;
 }
 
+void hideStandaloneConsole() {
+    HWND consoleWnd = GetConsoleWindow();
+    if (consoleWnd) {
+        DWORD procList[2]{};
+        if (GetConsoleProcessList(procList, 2) <= 1) {
+            ShowWindow(consoleWnd, SW_HIDE);
+        }
+    }
+}
+
 void printUsage() {
     std::cout
-        << "DynamicHelper Remote Control - Windows Client\n"
+        << "DynamicBridge (DynamicHelper Remote Control) - Windows Client\n"
         << "Usage:\n"
-        << "  DynamicHelperRemote.exe                Launch System Tray + Status/Settings UI\n"
+        << "  DynamicBridgeSetup.exe                 Run one-click installer (when outside Program Files) or launch Tray UI\n"
         << "  DynamicHelperRemote.exe --tray         Launch System Tray + Status/Settings UI (--minimized to start hidden)\n"
+        << "  DynamicHelperRemote.exe --self-install Copy to Program Files and install service/shortcut (Admin)\n"
         << "  DynamicHelperRemote.exe --install      Install & start LocalSystem Windows Service + Tray + Desktop shortcut (Admin)\n"
+        << "  DynamicHelperRemote.exe --uninstall-ui Show confirmation dialog and completely uninstall DynamicBridge\n"
         << "  DynamicHelperRemote.exe --uninstall    Stop & remove Windows Service, shortcut, tray auto-start, and firewall rules (Admin)\n"
         << "  DynamicHelperRemote.exe --start-service Start installed Windows Service\n"
         << "  DynamicHelperRemote.exe --stop-service  Stop installed Windows Service\n"
@@ -186,6 +198,12 @@ void printUsage() {
 int wmain(int argc, wchar_t* argv[]) {
     SetConsoleOutputCP(CP_UTF8);
 
+    // Double-clicking the standalone installer outside Program Files launches the one-click installer flow
+    if (argc < 2 && !dh::ServiceHost::isRunningFromInstallDir()) {
+        hideStandaloneConsole();
+        return dh::ServiceHost::launchSelfInstallFlow(nullptr);
+    }
+
     std::wstring mode = (argc >= 2) ? argv[1] : L"--tray";
 
     if (mode == L"--help" || mode == L"-h" || mode == L"/?") {
@@ -199,15 +217,17 @@ int wmain(int argc, wchar_t* argv[]) {
                 startMinimized = true;
             }
         }
-        // Detach console window if double-clicked from Explorer or auto-started at login
-        HWND consoleWnd = GetConsoleWindow();
-        if (consoleWnd) {
-            DWORD procList[2]{};
-            if (GetConsoleProcessList(procList, 2) <= 1) {
-                ShowWindow(consoleWnd, SW_HIDE);
-            }
-        }
+        hideStandaloneConsole();
         return dh::TrayUI::run(resolveConfigPath(), sharedDataDir(), defaultLogPath(), startMinimized);
+    }
+    if (mode == L"--self-install") {
+        hideStandaloneConsole();
+        return dh::ServiceHost::runSelfInstallFrom(dh::ServiceHost::getExecutablePath());
+    }
+    if (mode == L"--uninstall-ui") {
+        hideStandaloneConsole();
+        dh::ServiceHost::promptAndScheduleUninstall(nullptr);
+        return 0;
     }
     if (mode == L"--install") {
         return dh::ServiceHost::installAndStartService();

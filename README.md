@@ -61,12 +61,22 @@ brew install mingw-w64
 
 ---
 
-## 安裝與精簡發佈包（只有「安裝並啟動」與「解除安裝」兩個入口）
+## 安裝與解除安裝（單一安裝程式 `DynamicBridgeSetup.exe`）
 
-1. 直接將 **`WindowsRemoteClient/dist/DynamicHelperRemote/`**（或壓縮檔 `dist/DynamicHelperRemote-Windows.zip`）複製到 Windows。
-2. 裡面只有兩個可直接雙擊的自動提權啟動檔（執行檔與設定收在自動隱藏的 `bin\` 資料夾）：
-   - **`安裝並啟動.bat`**：雙擊即自動跳出 UAC 管理員授權，自動複製至 `%ProgramFiles%\DynamicHelperRemote\`、安裝並啟動 `DynamicHelperRemoteService`（支援登入畫面與 UAC）、建立桌面捷徑 **`DynamicHelper Remote`**、設定防火牆規則並立即開啟中上膠囊與設定視窗。
-   - **`解除安裝.bat`**：雙擊即自動提權，完整停止並移除服務、桌面捷徑、開機自啟、防火牆規則與程式檔案。
+### 一鍵安裝
+1. 從 GitHub Releases 下載單一安裝檔 **`DynamicBridgeSetup.exe`**（無需解壓縮，也不需要任何 `.bat` 腳本）。
+2. 直接雙擊 **`DynamicBridgeSetup.exe`**，確認安裝並授權 UAC 系統管理員權限，即會自動完成：
+   - 安裝執行檔至 `C:\Program Files\DynamicHelperRemote\DynamicHelperRemote.exe`
+   - 安裝並啟動背景服務 `DynamicHelperRemoteService`（支援 Windows 開機登入畫面與 UAC 控制）
+   - 自動在桌面建立捷徑 **`DynamicHelper Remote`**
+   - 設定 Windows 防火牆規則與登入自動啟動
+   - 註冊至 Windows「設定 → 已安裝的應用程式」並立即開啟主視窗與中上動態膠囊
+
+### 內建一鍵解除安裝
+不需要保留安裝檔！日後隨時可透過以下任一方式徹底解除安裝（移除服務、桌面捷徑、開機自啟、防火牆與程式／設定檔案）：
+- 開啟程式設定視窗，點擊底部的 **「解除安裝程式...」**
+- 對系統列圖示按右鍵，點擊 **「解除安裝程式...」**
+- 在 Windows **「設定 → 應用程式 → 已安裝的應用程式」** 找到 **DynamicBridge (DynamicHelper Remote)** 點選解除安裝
 
 ---
 
@@ -84,7 +94,7 @@ brew install mingw-w64
 
 - 預設連結至 **`JasonWu314159/DynamicBridge`** 的 GitHub Releases（可於 `config.json` 的 `githubRepo` 調整）。
 - 啟動 8 秒後自動在背景檢查最新版本，發現新版本會在畫面中上跳出膠囊通知；也可隨時在設定視窗或系統列右鍵點 **「檢查 GitHub 更新」** 一鍵下載並自動重啟服務升級。
-- 內建 `.github/workflows/release.yml`：只要更新 `src/Config.h` 的 `kAppVersion` 並推送 tag（例如 `git tag v1.3.0 && git push origin v1.3.0`），GitHub Actions 會自動執行測試、編譯 `DynamicHelperRemote.exe` 與精簡安裝包 `DynamicHelperRemote-Windows.zip` 並自動發佈 Release！
+- 內建 `.github/workflows/release.yml`：只要更新 `src/Config.h` 的 `kAppVersion` 並推送 tag（例如 `git tag v1.3.0 && git push origin v1.3.0`），GitHub Actions 會自動執行測試、編譯並發佈單一安裝檔 **`DynamicBridgeSetup.exe`** 至 GitHub Release！
 
 ---
 

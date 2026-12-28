@@ -99,6 +99,7 @@ private:
         IdKeyBindingsBtn = 1018,
         IdAutoUpdateCheck = 1019,
         IdCheckUpdateBtn = 1020,
+        IdUninstallBtn = 1021,
         MenuOpenShelf = 2000,
         MenuOpenWindow = 2001,
         MenuOpenLog = 2002,
@@ -107,7 +108,8 @@ private:
         MenuExitTray = 2005,
         MenuQuitAll = 2006,
         MenuKeyBindings = 2007,
-        MenuCheckUpdate = 2008
+        MenuCheckUpdate = 2008,
+        MenuUninstall = 2009
     };
 
     TrayUI(std::string configPath, std::string stateDir, std::string logPath)
@@ -371,11 +373,12 @@ private:
         makeCtrl(L"BUTTON", L"縮小至系統列", BS_PUSHBUTTON | WS_TABSTOP, 320, y, 138, 32, IdHideToTrayBtn);
 
         y += 40;
-        makeCtrl(L"BUTTON", L"建立桌面捷徑", BS_PUSHBUTTON | WS_TABSTOP, 24, y, 195, 32, IdCreateShortcutBtn);
-        makeCtrl(L"BUTTON", L"完全退出程式（停止服務）", BS_PUSHBUTTON | WS_TABSTOP, 233, y, 225, 32, IdQuitAllBtn);
+        makeCtrl(L"BUTTON", L"建立桌面捷徑", BS_PUSHBUTTON | WS_TABSTOP, 24, y, 126, 32, IdCreateShortcutBtn);
+        makeCtrl(L"BUTTON", L"完全退出程式", BS_PUSHBUTTON | WS_TABSTOP, 162, y, 142, 32, IdQuitAllBtn);
+        makeCtrl(L"BUTTON", L"解除安裝程式...", BS_PUSHBUTTON | WS_TABSTOP, 316, y, 142, 32, IdUninstallBtn);
 
         y += 42;
-        lblNotice_ = makeCtrl(L"STATIC", L"提示：按右上角 X 會縮小至系統列；點「完全退出」會連同背景服務一起停止。",
+        lblNotice_ = makeCtrl(L"STATIC", L"提示：按 X 縮小至系統列；「完全退出」停止服務；「解除安裝」移除整套程式。",
                               SS_LEFT, 24, y, 445, 22, IdNoticeLabel);
     }
 
@@ -479,7 +482,7 @@ private:
         SC_HANDLE svc = OpenServiceW(scm, L"DynamicHelperRemoteService", SERVICE_QUERY_STATUS);
         if (!svc) {
             CloseServiceHandle(scm);
-            return L"服務狀態：尚未安裝（請以管理員執行 install_service.bat）";
+            return L"服務狀態：尚未安裝（請執行 DynamicBridgeSetup.exe 安裝）";
         }
         SERVICE_STATUS_PROCESS ssp{};
         DWORD bytes = 0;
@@ -599,6 +602,8 @@ private:
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, MenuExitTray, L"僅隱藏系統列圖示（保留背景服務）");
         AppendMenuW(menu, MF_STRING, MenuQuitAll, L"完全退出程式（停止背景服務）");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, MenuUninstall, L"解除安裝程式...");
 
         POINT pt{};
         GetCursorPos(&pt);
@@ -637,6 +642,14 @@ private:
         } else {
             SetWindowTextW(lblNotice_, L"未能停止背景服務（需要系統管理員權限或已取消授權）。");
             refreshLiveStatus();
+        }
+    }
+
+    void confirmAndUninstall() {
+        if (ServiceHost::promptAndScheduleUninstall(hwnd_)) {
+            SetWindowTextW(lblNotice_, L"正在解除安裝 DynamicBridge...");
+            UpdateWindow(hwnd_);
+            DestroyWindow(hwnd_);
         }
     }
 
@@ -727,7 +740,7 @@ private:
             }
         } else if (!r.releasePageUrl.empty()) {
             std::wstring prompt = utf8ToWide(
-                "發現新版本 " + r.latestTag + "，但該 Release 尚未附帶 DynamicHelperRemote.exe。\n是否開啟 GitHub 頁面查看？");
+                "發現新版本 " + r.latestTag + "，但該 Release 尚未附帶 DynamicBridgeSetup.exe。\n是否開啟 GitHub 頁面查看？");
             if (MessageBoxW(hwnd_, prompt.c_str(), L"發現新版本", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
                 ShellExecuteW(hwnd_, L"open", utf8ToWide(r.releasePageUrl).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             }
@@ -816,6 +829,10 @@ private:
                     case IdQuitAllBtn:
                     case MenuQuitAll:
                         confirmAndQuitAll();
+                        return 0;
+                    case IdUninstallBtn:
+                    case MenuUninstall:
+                        confirmAndUninstall();
                         return 0;
                     case MenuExitTray:
                         DestroyWindow(hwnd_);

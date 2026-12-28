@@ -117,7 +117,7 @@ public:
             protocol::detail::parseStringAt(body, valPos, res.releasePageUrl);
         }
 
-        // Locate DynamicHelperRemote.exe inside "assets":[...]
+        // Locate DynamicBridgeSetup.exe (preferred) or DynamicHelperRemote.exe inside "assets":[...]
         size_t assetsPos = 0;
         if (protocol::detail::locateKey(body, 0, body.size(), "assets", assetsPos) &&
             assetsPos < body.size() && body[assetsPos] == '[') {
@@ -137,9 +137,13 @@ public:
                 if (protocol::detail::locateKey(body, objBegin, objEnd, "browser_download_url", kPos)) {
                     protocol::detail::parseStringAt(body, kPos, dlUrl);
                 }
-                if (protocol::toAsciiLower(assetName) == "dynamichelperremote.exe" && !dlUrl.empty()) {
+                const std::string lowerName = protocol::toAsciiLower(assetName);
+                if (!dlUrl.empty() &&
+                    (lowerName == "dynamicbridgesetup.exe" || lowerName == "dynamichelperremote.exe")) {
                     res.exeDownloadUrl = dlUrl;
-                    break;
+                    if (lowerName == "dynamicbridgesetup.exe") {
+                        break;
+                    }
                 }
 
                 p = objEnd;
@@ -157,7 +161,7 @@ public:
                                        const std::wstring& targetExePath,
                                        std::string& errorOut) {
         if (downloadUrl.empty()) {
-            errorOut = "此 Release 未附帶 DynamicHelperRemote.exe";
+            errorOut = "此 Release 未附帶 DynamicBridgeSetup.exe";
             return false;
         }
 
@@ -219,6 +223,7 @@ public:
                 << "  timeout /t 2 /nobreak >nul\r\n"
                 << "  copy /Y \"" << srcUtf8 << "\" \"" << dstUtf8 << "\" >nul\r\n"
                 << ")\r\n"
+                << "\"" << dstUtf8 << "\" --install >nul 2>&1\r\n"
                 << "sc start DynamicHelperRemoteService >nul 2>&1\r\n"
                 << "start \"\" \"" << dstUtf8 << "\" --tray\r\n"
                 << "del /F /Q \"" << srcUtf8 << "\" >nul 2>&1\r\n"

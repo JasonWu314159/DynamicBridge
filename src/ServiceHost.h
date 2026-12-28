@@ -13,12 +13,16 @@
 #include <shlobj.h>
 #include <wtsapi32.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cwctype>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
 
+#include "Config.h"
 #include "DesktopHelper.h"
 #include "Logger.h"
 
@@ -35,6 +39,206 @@ public:
         wchar_t path[MAX_PATH]{};
         DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
         return std::wstring(path, len);
+    }
+
+    static std::wstring installedDirectoryPath() {
+        wchar_t buf[MAX_PATH]{};
+        DWORD len = GetEnvironmentVariableW(L"ProgramW6432", buf, MAX_PATH);
+        if (len == 0 || len >= MAX_PATH) {
+            len = GetEnvironmentVariableW(L"ProgramFiles", buf, MAX_PATH);
+        }
+        std::wstring base = (len > 0 && len < MAX_PATH) ? std::wstring(buf, len) : L"C:\\Program Files";
+        while (!base.empty() && (base.back() == L'\\' || base.back() == L'/')) {
+            base.pop_back();
+        }
+        return base + L"\\DynamicHelperRemote";
+    }
+
+    static std::wstring installedExecutablePath() {
+        return installedDirectoryPath() + L"\\DynamicHelperRemote.exe";
+    }
+
+    static bool isRunningFromInstallDir() {
+        return normalizePathLower(getExecutablePath()) == normalizePathLower(installedExecutablePath());
+    }
+
+    static int runSelfInstallFrom(const std::wstring& sourceExe) {
+        const std::wstring installDir = installedDirectoryPath();
+        const std::wstring destExe = installedExecutablePath();
+
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(installDir), ec);
+
+        // Stop any running service and other running instances before replacing the binary
+        stopServiceIfRunning(false);
+        runSilentCommand(L"taskkill /F /FI \"PID ne " + std::to_wstring(GetCurrentProcessId()) +
+                         L"\" /IM DynamicHelperRemote.exe");
+        Sleep(500);
+
+        if (normalizePathLower(sourceExe) != normalizePathLower(destExe)) {
+            bool copied = false;
+            for (int attempt = 0; attempt < 6; ++attempt) {
+                if (CopyFileW(sourceExe.c_str(), destExe.c_str(), FALSE)) {
+                    copied = true;
+                    break;
+                }
+                Sleep(400);
+            }
+            if (!copied) {
+                return 2;
+            }
+        }
+
+        // Invoke --install from the installed binary so service, shortcut, Run key, firewall, and Uninstall entry
+        // all reference C:\Program Files\DynamicHelperRemote\DynamicHelperRemote.exe
+        std::wstring cmdLine = L"\"" + destExe + L"\" --install";
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(destExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
+                            CREATE_NO_WINDOW, nullptr, installDir.c_str(), &si, &pi)) {
+            return 3;
+        }
+        WaitForSingleObject(pi.hProcess, 35000);
+        DWORD exitCode = 1;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        return static_cast<int>(exitCode);
+    }
+
+    static int launchSelfInstallFlow(HWND parent) {
+        const std::wstring installDir = installedDirectoryPath();
+        const std::wstring destExe = installedExecutablePath();
+        const bool alreadyInstalled = std::filesystem::exists(std::filesystem::path(destExe));
+
+        std::wstring prompt =
+            (alreadyInstalled
+                 ? L"偵測到電腦已安裝 DynamicBridge，即將更新並重新啟動"
+                 : L"即將安裝並啟動 DynamicBridge") +
+            std::wstring(L" (v") + utf8ToWide(kAppVersion) + L")：\n\n" +
+            L"• 安裝目錄：" + installDir + L"\n" +
+            L"• 啟用背景系統服務（支援 Windows 登入畫面與 UAC 控制）\n" +
+            L"• 自動在桌面建立捷徑「DynamicHelper Remote」並設定防火牆\n" +
+            L"• 日後可在程式設定內或 Windows「已安裝的應用程式」一鍵解除安裝\n\n" +
+            L"是否立即" + (alreadyInstalled ? L"更新" : L"安裝") + L"並啟動？";
+
+        if (MessageBoxW(parent, prompt.c_str(), L"DynamicBridge 安裝程式",
+                        MB_YESNO | MB_ICONQUESTION) != IDYES) {
+            return 0;
+        }
+
+        const std::wstring selfExe = getExecutablePath();
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.hwnd = parent;
+        sei.lpVerb = L"runas";
+        sei.lpFile = selfExe.c_str();
+        sei.lpParameters = L"--self-install";
+        sei.nShow = SW_HIDE;
+
+        if (!ShellExecuteExW(&sei)) {
+            DWORD err = GetLastError();
+            if (err != ERROR_CANCELLED) {
+                std::wstring msg = L"無法啟動系統管理員安裝程序（錯誤碼 " + std::to_wstring(err) + L"）。";
+                MessageBoxW(parent, msg.c_str(), L"DynamicBridge 安裝失敗", MB_OK | MB_ICONERROR);
+            }
+            return 1;
+        }
+
+        DWORD exitCode = 1;
+        if (sei.hProcess) {
+            WaitForSingleObject(sei.hProcess, 45000);
+            GetExitCodeProcess(sei.hProcess, &exitCode);
+            CloseHandle(sei.hProcess);
+        }
+
+        if (exitCode != 0) {
+            std::wstring msg =
+                L"安裝失敗（錯誤碼 " + std::to_wstring(exitCode) +
+                L"）。\n請確認檔案未被防毒軟體封鎖後再試一次。";
+            MessageBoxW(parent, msg.c_str(), L"DynamicBridge 安裝失敗", MB_OK | MB_ICONERROR);
+            return 1;
+        }
+
+        // Launch Tray UI directly from this non-elevated process so Explorer OLE drag-and-drop works without UIPI issues
+        ShellExecuteW(nullptr, L"open", destExe.c_str(), L"--tray", installDir.c_str(), SW_SHOWNORMAL);
+        return 0;
+    }
+
+    static bool promptAndScheduleUninstall(HWND parent) {
+        const std::wstring installDir = installedDirectoryPath();
+        std::wstring prompt =
+            L"確定要徹底解除安裝 DynamicBridge 嗎？\n\n"
+            L"這將會完全移除：\n"
+            L"• 背景系統服務（DynamicHelperRemoteService）\n"
+            L"• 桌面捷徑、開機自啟動與 Windows 防火牆規則\n"
+            L"• 程式目錄（" + installDir + L"）\n"
+            L"• 設定檔與快取資料（C:\\ProgramData\\DynamicHelperRemote）\n\n"
+            L"解除安裝需要系統管理員授權，確定繼續？";
+
+        if (MessageBoxW(parent, prompt.c_str(), L"解除安裝 DynamicBridge",
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+            return false;
+        }
+        if (!scheduleSelfUninstall(parent)) {
+            MessageBoxW(parent,
+                        L"已取消解除安裝或無法取得系統管理員權限。",
+                        L"解除安裝 DynamicBridge",
+                        MB_OK | MB_ICONINFORMATION);
+            return false;
+        }
+        return true;
+    }
+
+    static bool scheduleSelfUninstall(HWND parent) {
+        wchar_t tempDirBuf[MAX_PATH]{};
+        DWORD len = GetTempPathW(MAX_PATH, tempDirBuf);
+        if (len == 0 || len >= MAX_PATH) return false;
+
+        std::wstring batPath = std::wstring(tempDirBuf, len) + L"DynamicBridge_uninstall.bat";
+        const std::string installDirUtf8 = wideToUtf8(installedDirectoryPath());
+        const std::string installedExeUtf8 = wideToUtf8(installedExecutablePath());
+        const std::string currentExeUtf8 = wideToUtf8(getExecutablePath());
+
+        {
+            std::ofstream bat(std::filesystem::path(batPath), std::ios::binary | std::ios::trunc);
+            if (!bat.is_open()) return false;
+            bat << "@echo off\r\n"
+                << "chcp 65001 >nul\r\n"
+                << "timeout /t 1 /nobreak >nul\r\n"
+                << "sc stop DynamicHelperRemoteService >nul 2>&1\r\n"
+                << "timeout /t 2 /nobreak >nul\r\n"
+                << "taskkill /F /IM DynamicHelperRemote.exe >nul 2>&1\r\n"
+                << "timeout /t 1 /nobreak >nul\r\n"
+                << "if exist \"" << installedExeUtf8 << "\" (\r\n"
+                << "  \"" << installedExeUtf8 << "\" --uninstall >nul 2>&1\r\n"
+                << ") else if exist \"" << currentExeUtf8 << "\" (\r\n"
+                << "  \"" << currentExeUtf8 << "\" --uninstall >nul 2>&1\r\n"
+                << ") else (\r\n"
+                << "  sc delete DynamicHelperRemoteService >nul 2>&1\r\n"
+                << ")\r\n"
+                << "timeout /t 1 /nobreak >nul\r\n"
+                << "if exist \"" << installDirUtf8 << "\" rmdir /S /Q \"" << installDirUtf8 << "\" >nul 2>&1\r\n"
+                << "if exist \"" << installDirUtf8 << "\" (\r\n"
+                << "  timeout /t 2 /nobreak >nul\r\n"
+                << "  rmdir /S /Q \"" << installDirUtf8 << "\" >nul 2>&1\r\n"
+                << ")\r\n"
+                << "if exist \"%ProgramData%\\DynamicHelperRemote\" rmdir /S /Q \"%ProgramData%\\DynamicHelperRemote\" >nul 2>&1\r\n"
+                << "if exist \"%ProgramData%\\DynamicHelperRemote\" (\r\n"
+                << "  timeout /t 1 /nobreak >nul\r\n"
+                << "  rmdir /S /Q \"%ProgramData%\\DynamicHelperRemote\" >nul 2>&1\r\n"
+                << ")\r\n"
+                << "powershell -NoProfile -WindowStyle Hidden -Command "
+                << "\"Add-Type -AssemblyName System.Windows.Forms; "
+                << "[System.Windows.Forms.MessageBox]::Show('DynamicBridge 已完整解除安裝。','DynamicBridge','OK','Information')\" >nul 2>&1\r\n"
+                << "del /F /Q \"%~f0\" >nul 2>&1\r\n";
+        }
+
+        std::wstring params = L"/C \"" + batPath + L"\"";
+        HINSTANCE execRes = ShellExecuteW(parent, L"runas", L"cmd.exe", params.c_str(), nullptr, SW_HIDE);
+        return reinterpret_cast<INT_PTR>(execRes) > 32;
     }
 
     static std::wstring agentStopEventName(DWORD sessionId) {
@@ -114,6 +318,9 @@ public:
         // Register System Tray UI auto-start on user login
         configureTrayAutoStart(true, exePath);
 
+        // Register in Windows Settings -> Apps / Control Panel Add or Remove Programs
+        registerAddRemovePrograms(true, exePath);
+
         // Create Desktop shortcut ("DynamicHelper Remote.lnk") so users can easily reopen after quitting
         if (createDesktopShortcut(exePath, true)) {
             std::cout << "Created Desktop shortcut: DynamicHelper Remote\n";
@@ -155,6 +362,9 @@ public:
             CloseServiceHandle(scm);
             if (err == ERROR_SERVICE_DOES_NOT_EXIST) {
                 std::cout << "Service is not installed.\n";
+                configureTrayAutoStart(false, L"");
+                registerAddRemovePrograms(false, L"");
+                removeDesktopShortcuts();
                 configureFirewallRules(false);
                 return 0;
             }
@@ -181,6 +391,7 @@ public:
         CloseServiceHandle(svc);
         CloseServiceHandle(scm);
         configureTrayAutoStart(false, L"");
+        registerAddRemovePrograms(false, L"");
         removeDesktopShortcuts();
         configureFirewallRules(false);
         std::cout << "Service uninstalled, desktop shortcut, tray auto-start and firewall rules removed.\n";
@@ -383,6 +594,51 @@ public:
     }
 
 private:
+    static std::wstring normalizePathLower(std::wstring p) {
+        for (auto& ch : p) {
+            if (ch == L'/') ch = L'\\';
+            ch = static_cast<wchar_t>(std::towlower(ch));
+        }
+        while (p.size() > 3 && p.back() == L'\\') {
+            p.pop_back();
+        }
+        return p;
+    }
+
+    static void registerAddRemovePrograms(bool install, const std::wstring& exePath) {
+        constexpr const wchar_t* kUninstallRegKey =
+            L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DynamicHelperRemote";
+        if (!install) {
+            RegDeleteKeyW(HKEY_LOCAL_MACHINE, kUninstallRegKey);
+            return;
+        }
+        HKEY hKey = nullptr;
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kUninstallRegKey, 0, nullptr, 0,
+                            KEY_SET_VALUE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
+            return;
+        }
+        auto setStr = [&](const wchar_t* name, const std::wstring& val) {
+            RegSetValueExW(hKey, name, 0, REG_SZ,
+                           reinterpret_cast<const BYTE*>(val.c_str()),
+                           static_cast<DWORD>((val.size() + 1) * sizeof(wchar_t)));
+        };
+        auto setDword = [&](const wchar_t* name, DWORD val) {
+            RegSetValueExW(hKey, name, 0, REG_DWORD,
+                           reinterpret_cast<const BYTE*>(&val), sizeof(val));
+        };
+
+        std::wstring installDir = std::filesystem::path(exePath).parent_path().wstring();
+        setStr(L"DisplayName", L"DynamicBridge (DynamicHelper Remote)");
+        setStr(L"DisplayVersion", utf8ToWide(kAppVersion));
+        setStr(L"Publisher", L"JasonWu314159");
+        setStr(L"InstallLocation", installDir);
+        setStr(L"DisplayIcon", L"%SystemRoot%\\System32\\mstsc.exe,0");
+        setStr(L"UninstallString", L"\"" + exePath + L"\" --uninstall-ui");
+        setDword(L"NoModify", 1);
+        setDword(L"NoRepair", 1);
+        RegCloseKey(hKey);
+    }
+
     static bool runElevatedSelf(const wchar_t* args) {
         std::wstring exe = getExecutablePath();
         SHELLEXECUTEINFOW sei{};
