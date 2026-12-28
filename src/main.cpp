@@ -1,4 +1,5 @@
 #include <atomic>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -12,6 +13,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <shellapi.h>
 
 #include "InputInjector.h"
 #include "NetworkClient.h"
@@ -164,13 +166,18 @@ int runAgentLoop(DWORD sessionId, bool isConsoleMode) {
     return 0;
 }
 
-void hideStandaloneConsole() {
-    HWND consoleWnd = GetConsoleWindow();
-    if (consoleWnd) {
-        DWORD procList[2]{};
-        if (GetConsoleProcessList(procList, 2) <= 1) {
-            ShowWindow(consoleWnd, SW_HIDE);
-        }
+void attachConsoleForCli(bool allocateIfMissing) {
+    bool attached = (AttachConsole(ATTACH_PARENT_PROCESS) != FALSE);
+    if (!attached && allocateIfMissing) {
+        attached = (AllocConsole() != FALSE);
+    }
+    if (attached) {
+        FILE* dummy = nullptr;
+        dummy = std::freopen("CONOUT$", "w", stdout);
+        dummy = std::freopen("CONOUT$", "w", stderr);
+        dummy = std::freopen("CONIN$", "r", stdin);
+        (void)dummy;
+        SetConsoleOutputCP(CP_UTF8);
     }
 }
 
@@ -193,20 +200,16 @@ void printUsage() {
         << "  DynamicHelperRemote.exe --agent        Internal entry point spawned by service in console session\n";
 }
 
-} // namespace
-
-int wmain(int argc, wchar_t* argv[]) {
-    SetConsoleOutputCP(CP_UTF8);
-
+int runMain(int argc, wchar_t* argv[]) {
     // Double-clicking the standalone installer outside Program Files launches the one-click installer flow
     if (argc < 2 && !dh::ServiceHost::isRunningFromInstallDir()) {
-        hideStandaloneConsole();
         return dh::ServiceHost::launchSelfInstallFlow(nullptr);
     }
 
     std::wstring mode = (argc >= 2) ? argv[1] : L"--tray";
 
     if (mode == L"--help" || mode == L"-h" || mode == L"/?") {
+        attachConsoleForCli(false);
         printUsage();
         return 0;
     }
@@ -217,22 +220,21 @@ int wmain(int argc, wchar_t* argv[]) {
                 startMinimized = true;
             }
         }
-        hideStandaloneConsole();
         return dh::TrayUI::run(resolveConfigPath(), sharedDataDir(), defaultLogPath(), startMinimized);
     }
     if (mode == L"--self-install") {
-        hideStandaloneConsole();
         return dh::ServiceHost::runSelfInstallFrom(dh::ServiceHost::getExecutablePath());
     }
     if (mode == L"--uninstall-ui") {
-        hideStandaloneConsole();
         dh::ServiceHost::promptAndScheduleUninstall(nullptr);
         return 0;
     }
     if (mode == L"--install") {
+        attachConsoleForCli(false);
         return dh::ServiceHost::installAndStartService();
     }
     if (mode == L"--uninstall") {
+        attachConsoleForCli(false);
         return dh::ServiceHost::uninstallService();
     }
     if (mode == L"--start-service") {
@@ -245,6 +247,7 @@ int wmain(int argc, wchar_t* argv[]) {
         return dh::ServiceHost::createDesktopShortcut(dh::ServiceHost::getExecutablePath(), false) ? 0 : 1;
     }
     if (mode == L"--status") {
+        attachConsoleForCli(false);
         return dh::ServiceHost::printStatus();
     }
     if (mode == L"--service") {
@@ -264,13 +267,27 @@ int wmain(int argc, wchar_t* argv[]) {
         return runAgentLoop(sessionId, false);
     }
     if (mode == L"--console") {
+        attachConsoleForCli(true);
         DWORD sessionId = 0xFFFFFFFF;
         ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
         return runAgentLoop(sessionId, true);
     }
 
+    attachConsoleForCli(false);
     printUsage();
     return 1;
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE /*hInstance*/, HINSTANCE /*hPrevInstance*/, PWSTR /*lpCmdLine*/, int /*nShowCmd*/) {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    int rc = runMain(argc, argv);
+    if (argv) {
+        LocalFree(argv);
+    }
+    return rc;
 }
 
 #else

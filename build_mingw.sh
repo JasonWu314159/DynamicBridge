@@ -15,7 +15,7 @@ x86_64-w64-mingw32-g++ -std=c++20 -O2 -s -Wall -Wextra \
   -ffunction-sections -fdata-sections -Wl,--gc-sections \
   -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
   -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
-  -municode -static -static-libgcc -static-libstdc++ \
+  -municode -mwindows -static -static-libgcc -static-libstdc++ \
   -Isrc src/main.cpp \
   -o build/DynamicHelperRemote.exe \
   -liphlpapi -lws2_32 -ladvapi32 -luser32 -lgdi32 -lgdiplus -lshell32 -lole32 -luuid -lwinhttp -lwtsapi32

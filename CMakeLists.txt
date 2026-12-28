@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(WIN32)
-    add_executable(DynamicHelperRemote src/main.cpp)
+    add_executable(DynamicHelperRemote WIN32 src/main.cpp)
     target_include_directories(DynamicHelperRemote PRIVATE src)
     target_compile_definitions(DynamicHelperRemote PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 
@@ -16,7 +16,7 @@ if(WIN32)
         set_property(TARGET DynamicHelperRemote PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     else()
         target_compile_options(DynamicHelperRemote PRIVATE -Wall -Wextra -municode)
-        target_link_options(DynamicHelperRemote PRIVATE -municode -static -static-libgcc -static-libstdc++)
+        target_link_options(DynamicHelperRemote PRIVATE -municode -mwindows -static -static-libgcc -static-libstdc++)
     endif()
 
     target_link_libraries(DynamicHelperRemote PRIVATE ws2_32 iphlpapi advapi32 user32 gdi32 gdiplus shell32 ole32 uuid winhttp wtsapi32)

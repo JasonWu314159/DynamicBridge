@@ -18,7 +18,8 @@ cl /nologo /std:c++20 /O2 /W4 /EHsc /MT /utf-8 ^
    /Isrc src\main.cpp ^
    /Fe:build\DynamicHelperRemote.exe ^
    /Fo:build\ ^
-   ws2_32.lib iphlpapi.lib advapi32.lib user32.lib gdi32.lib gdiplus.lib shell32.lib ole32.lib uuid.lib winhttp.lib wtsapi32.lib
+   ws2_32.lib iphlpapi.lib advapi32.lib user32.lib gdi32.lib gdiplus.lib shell32.lib ole32.lib uuid.lib winhttp.lib wtsapi32.lib ^
+   /link /SUBSYSTEM:WINDOWS
 
 if errorlevel 1 (
     echo [ERROR] Build failed.
