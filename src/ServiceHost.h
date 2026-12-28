@@ -852,7 +852,7 @@ private:
             nullptr,
             nullptr,
             FALSE,
-            CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS,
+            CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS,
             nullptr,
             nullptr,
             &si,

@@ -143,21 +143,40 @@ public:
         }
     }
 
+    static bool isCoalescableMouseMove(const RemoteInputMessage& msg) {
+        return msg.kind == RemoteInputMessage::Kind::InputEvent &&
+               (msg.eventType == MacEventType::MouseMoved ||
+                msg.eventType == MacEventType::LeftMouseDragged ||
+                msg.eventType == MacEventType::RightMouseDragged ||
+                msg.eventType == MacEventType::OtherMouseDragged);
+    }
+
     void enqueueMessage(RemoteInputMessage msg) {
+        bool shouldNotify = true;
         {
             std::lock_guard<std::mutex> lock(queueMutex_);
-            // Bound queue size to prevent unbounded backlog during bursts
-            if (queue_.size() >= 2048) {
-                // Coalesce/drop stale pure mouse moves before dropping clicks/keys
-                if (msg.kind == RemoteInputMessage::Kind::InputEvent &&
-                    msg.eventType == MacEventType::MouseMoved) {
-                    return;
+            // Coalesce consecutive mouse moves/drags in-place at the queue tail to prevent backlog & syscall storms
+            if (!queue_.empty() && isCoalescableMouseMove(msg) &&
+                isCoalescableMouseMove(queue_.back()) &&
+                queue_.back().eventType == msg.eventType) {
+                queue_.back().deltaX += msg.deltaX;
+                queue_.back().deltaY += msg.deltaY;
+                shouldNotify = false;
+            } else {
+                // Bound queue size to prevent unbounded backlog during bursts
+                if (queue_.size() >= 2048) {
+                    if (msg.kind == RemoteInputMessage::Kind::InputEvent &&
+                        msg.eventType == MacEventType::MouseMoved) {
+                        return;
+                    }
+                    queue_.pop_front();
                 }
-                queue_.pop_front();
+                queue_.push_back(std::move(msg));
             }
-            queue_.push_back(std::move(msg));
         }
-        queueCv_.notify_one();
+        if (shouldNotify) {
+            queueCv_.notify_one();
+        }
     }
 
     void enqueueDisconnectReset() {
@@ -178,6 +197,7 @@ public:
 
 private:
     void workerLoop() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         // Attach immediately on startup (works on Winlogon before any user logs in!)
         desktop_.ensureAttachedToActiveInputDesktop(true);
         lastClipboardSeq_ = GetClipboardSequenceNumber();
@@ -216,6 +236,15 @@ private:
                 } else if (!queue_.empty()) {
                     msg = std::move(queue_.front());
                     queue_.pop_front();
+                    if (isCoalescableMouseMove(msg)) {
+                        while (!queue_.empty() &&
+                               isCoalescableMouseMove(queue_.front()) &&
+                               queue_.front().eventType == msg.eventType) {
+                            msg.deltaX += queue_.front().deltaX;
+                            msg.deltaY += queue_.front().deltaY;
+                            queue_.pop_front();
+                        }
+                    }
                     hasMsg = true;
                 }
             }
@@ -254,7 +283,9 @@ private:
             }
 
             if (hasMsg) {
-                desktop_.ensureAttachedToActiveInputDesktop(false);
+                if (!isCoalescableMouseMove(msg)) {
+                    desktop_.ensureAttachedToActiveInputDesktop(false);
+                }
                 if (msg.kind == RemoteInputMessage::Kind::ReleaseAll) {
                     releaseAllPressedInputs();
                     accumX_ = 0.0;
@@ -318,12 +349,15 @@ private:
                 }
             }
 
-            // Fast periodic clipboard & desktop maintenance (every 100ms even while moving mouse so Ctrl+C uploads immediately!)
+            // Periodic clipboard & desktop maintenance (never poll OpenInputDesktop while actively moving mouse;
+            // SendInput failure already triggers immediate desktop reattachment on Winlogon/UAC switches).
             if (running_.load(std::memory_order_relaxed) && isConnected_.load(std::memory_order_relaxed)) {
                 const ULONGLONG nowTick = GetTickCount64();
-                if (!hasMsg || (nowTick - lastClipboardPollTick_ >= 100)) {
+                if (!hasMsg || (nowTick - lastClipboardPollTick_ >= 150)) {
                     lastClipboardPollTick_ = nowTick;
-                    desktop_.ensureAttachedToActiveInputDesktop(false);
+                    if (!hasMsg) {
+                        desktop_.ensureAttachedToActiveInputDesktop(false);
+                    }
                     pollOutboundClipboardIfNeeded();
                 }
             }
@@ -921,6 +955,12 @@ private:
             return;
         }
 
+        // Throttle MonitorFromPoint/GetMonitorInfoW queries to avoid syscall storms at high mouse polling rates
+        if (edgePressure_ == 0.0 && (now - lastEdgeCheckTime_) < std::chrono::milliseconds(8)) {
+            return;
+        }
+        lastEdgeCheckTime_ = now;
+
         POINT pt{};
         if (!GetCursorPos(&pt)) {
             return;
@@ -1176,6 +1216,7 @@ private:
     double edgeMinPos_ = 0.0;
     double edgeMaxPos_ = 1.0;
     double edgePressure_ = 0.0;
+    std::chrono::steady_clock::time_point lastEdgeCheckTime_{};
     std::chrono::steady_clock::time_point lastEdgePressureTime_{};
     std::chrono::steady_clock::time_point edgeCooldownUntil_{};
     std::set<uint16_t> pressedKeys_;

@@ -408,6 +408,7 @@ private:
 
     /// Ultra-low-latency Binary UDP receiver for high-frequency mouse moves & smooth scrolling.
     void udpInputLoop() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         while (running_.load(std::memory_order_relaxed)) {
             const AppConfig cfg = currentConfig();
             SOCKET udpSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -420,7 +421,7 @@ private:
             setsockopt(udpSock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
             DWORD timeoutMs = 500;
             setsockopt(udpSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
-            int rcvBuf = 256 * 1024;
+            int rcvBuf = 512 * 1024;
             setsockopt(udpSock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&rcvBuf), sizeof(rcvBuf));
 
             sockaddr_in bindAddr{};
@@ -439,8 +440,10 @@ private:
 
             uint8_t buf[64];
             uint32_t lastSeq = 0;
+            uint64_t seqMask = 0;
             bool hasSeq = false;
-            std::string activeIPCache;
+            uint32_t activeAddrCache = 0;
+            bool loggedActiveForSession = false;
 
             while (running_.load(std::memory_order_relaxed)) {
                 sockaddr_in fromAddr{};
@@ -450,9 +453,11 @@ private:
                 if (received <= 0) {
                     int err = WSAGetLastError();
                     if (err == WSAETIMEDOUT || err == WSAEWOULDBLOCK) {
-                        if (!tcpConnected_.load(std::memory_order_relaxed)) {
+                        if (connectedMacAddrNetOrder_.load(std::memory_order_relaxed) == 0) {
                             hasSeq = false;
-                            activeIPCache.clear();
+                            seqMask = 0;
+                            activeAddrCache = 0;
+                            loggedActiveForSession = false;
                         }
                         continue;
                     }
@@ -460,31 +465,46 @@ private:
                     continue;
                 }
 
-                if (!tcpConnected_.load(std::memory_order_relaxed)) {
-                    hasSeq = false;
+                // Lock-free sender check (zero mutex, zero inet_ntop, zero string allocation per packet)
+                const uint32_t expectedAddr = connectedMacAddrNetOrder_.load(std::memory_order_relaxed);
+                if (expectedAddr == 0 || fromAddr.sin_addr.s_addr != expectedAddr) {
                     continue;
                 }
-
-                char ipBuf[INET_ADDRSTRLEN]{};
-                if (!inet_ntop(AF_INET, &fromAddr.sin_addr, ipBuf, sizeof(ipBuf))) continue;
-
-                {
-                    std::lock_guard<std::mutex> lock(targetMutex_);
-                    if (connectedIP_.empty() || connectedIP_ != ipBuf) continue;
-                    if (activeIPCache != connectedIP_) {
-                        activeIPCache = connectedIP_;
-                        hasSeq = false;
-                    }
+                if (activeAddrCache != expectedAddr) {
+                    activeAddrCache = expectedAddr;
+                    hasSeq = false;
+                    seqMask = 0;
+                    loggedActiveForSession = false;
                 }
 
                 auto pkt = protocol::decodeBinaryUdpPacket(buf, static_cast<size_t>(received));
                 if (!pkt.has_value()) continue;
 
-                if (hasSeq && static_cast<int32_t>(pkt->seq - lastSeq) <= 0) {
-                    continue;
+                // 64-packet sliding window: accept slightly out-of-order Wi-Fi UDP packets without losing deltas
+                if (!hasSeq) {
+                    lastSeq = pkt->seq;
+                    seqMask = 1ULL;
+                    hasSeq = true;
+                } else {
+                    const int32_t diff = static_cast<int32_t>(pkt->seq - lastSeq);
+                    if (diff > 0) {
+                        seqMask = (diff >= 64) ? 1ULL : ((seqMask << diff) | 1ULL);
+                        lastSeq = pkt->seq;
+                    } else if (diff == 0) {
+                        continue; // Duplicate
+                    } else {
+                        const int32_t age = -diff;
+                        if (age >= 64) continue; // Too old
+                        const uint64_t bit = 1ULL << age;
+                        if ((seqMask & bit) != 0) continue; // Duplicate
+                        seqMask |= bit;
+                    }
                 }
-                lastSeq = pkt->seq;
-                hasSeq = true;
+
+                if (!loggedActiveForSession) {
+                    loggedActiveForSession = true;
+                    Logger::instance().info("Binary UDP fast input active on port " + std::to_string(cfg.udpInputPort));
+                }
 
                 injector_.enqueueMessage(protocol::toRemoteInputMessage(*pkt));
             }
@@ -494,6 +514,7 @@ private:
     }
 
     void tcpConnectionLoop() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         auto lastDirectProbe = std::chrono::steady_clock::now() - std::chrono::seconds(10);
 
         while (running_.load(std::memory_order_relaxed)) {
@@ -645,6 +666,7 @@ private:
             connectedIP_ = macIP;
             lastBoundLocalIP_ = boundLocalIP;
         }
+        connectedMacAddrNetOrder_.store(serverAddr.sin_addr.s_addr, std::memory_order_relaxed);
         tcpConnected_.store(true, std::memory_order_relaxed);
         injector_.setConnected(true);
         saveLastMacIP(macIP);
@@ -690,6 +712,7 @@ private:
 
     void cleanupTcpSession(SOCKET sock) {
         fileTransfer_.clearActiveSession(true);
+        connectedMacAddrNetOrder_.store(0, std::memory_order_relaxed);
         tcpConnected_.store(false, std::memory_order_relaxed);
         injector_.setConnected(false);
         {
@@ -883,6 +906,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> tcpConnected_{false};
+    std::atomic<uint32_t> connectedMacAddrNetOrder_{0};
     bool wsaInitialized_ = false;
 
     std::thread udpThread_;

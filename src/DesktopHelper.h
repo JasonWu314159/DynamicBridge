@@ -50,7 +50,7 @@ public:
     bool ensureAttachedToActiveInputDesktop(bool forceCheck = false) {
         const auto now = std::chrono::steady_clock::now();
         if (!forceCheck && currentDesktop_ != nullptr &&
-            (now - lastCheckTime_) < std::chrono::milliseconds(100)) {
+            (now - lastCheckTime_) < std::chrono::milliseconds(2000)) {
             return true;
         }
         lastCheckTime_ = now;
