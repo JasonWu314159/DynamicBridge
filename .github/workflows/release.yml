@@ -1,0 +1,42 @@
+name: Build and Release DynamicBridge
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 & zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64 zip python3
+
+      - name: Run C++20 unit tests
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/test_protocol_keymap.cpp -o /tmp/test_protocol_keymap
+          /tmp/test_protocol_keymap
+
+      - name: Cross-compile DynamicHelperRemote.exe and package release
+        run: |
+          chmod +x build_mingw.sh package_release.sh
+          ./build_mingw.sh
+          ls -lh dist/DynamicHelperRemote.exe dist/DynamicHelperRemote-Windows.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/DynamicHelperRemote.exe
+            dist/DynamicHelperRemote-Windows.zip

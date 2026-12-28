@@ -1,0 +1,21 @@
+{
+  "udpDiscoveryPort": 53863,
+  "tcpControlPort": 59620,
+  "udpInputPort": 59621,
+  "deviceName": "",
+  "macHost": "",
+  "preferPhysicalLan": true,
+  "mouseSensitivity": 1.0,
+  "scrollSensitivity": 1.0,
+  "invertScroll": false,
+  "swapCommandAndControl": false,
+  "capsLockSwitchesIME": false,
+  "capsLockImeTrigger": "shift",
+  "blockShiftImeToggle": false,
+  "syncClipboardToWindows": true,
+  "syncClipboardToMac": true,
+  "enableCtrlAltDelSAS": true,
+  "githubRepo": "JasonWu314159/DynamicBridge",
+  "autoCheckUpdates": true,
+  "keyBindings": []
+}
