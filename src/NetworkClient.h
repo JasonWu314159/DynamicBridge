@@ -34,8 +34,10 @@ namespace dh {
 
 class NetworkClient {
 public:
-    NetworkClient(const AppConfig& config, InputInjector& injector, const std::string& stateDir)
-        : config_(config), injector_(injector), stateDir_(stateDir), fileTransfer_(stateDir) {
+    NetworkClient(const AppConfig& config, InputInjector& injector, const std::string& stateDir,
+                  MouseMotionDiagnostics& motionDiagnostics)
+        : config_(config), injector_(injector), motionDiagnostics_(motionDiagnostics),
+          stateDir_(stateDir), fileTransfer_(stateDir) {
         loadLastMacIP();
         ShelfStore::loadSnapshot(stateDir_, shelfFiles_, shelfClips_);
     }
@@ -454,6 +456,7 @@ private:
                     int err = WSAGetLastError();
                     if (err == WSAETIMEDOUT || err == WSAEWOULDBLOCK) {
                         if (connectedMacAddrNetOrder_.load(std::memory_order_relaxed) == 0) {
+                            if (activeAddrCache != 0 && motionDiagnostics_.enabled()) motionDiagnostics_.resetReceiveGap();
                             hasSeq = false;
                             seqMask = 0;
                             activeAddrCache = 0;
@@ -465,12 +468,16 @@ private:
                     continue;
                 }
 
+                const auto receivedAt = motionDiagnostics_.enabled() ? MouseMotionDiagnostics::Clock::now()
+                                                                      : MouseMotionDiagnostics::TimePoint{};
+
                 // Lock-free sender check (zero mutex, zero inet_ntop, zero string allocation per packet)
                 const uint32_t expectedAddr = connectedMacAddrNetOrder_.load(std::memory_order_relaxed);
                 if (expectedAddr == 0 || fromAddr.sin_addr.s_addr != expectedAddr) {
                     continue;
                 }
                 if (activeAddrCache != expectedAddr) {
+                    if (receivedAt != MouseMotionDiagnostics::TimePoint{}) motionDiagnostics_.resetReceiveGap();
                     activeAddrCache = expectedAddr;
                     hasSeq = false;
                     seqMask = 0;
@@ -506,7 +513,11 @@ private:
                     Logger::instance().info("Binary UDP fast input active on port " + std::to_string(cfg.udpInputPort));
                 }
 
-                injector_.enqueueMessage(protocol::toRemoteInputMessage(*pkt));
+                auto message = protocol::toRemoteInputMessage(*pkt);
+                if (receivedAt != MouseMotionDiagnostics::TimePoint{} && pkt->kind == BinaryUdpPacket::Kind::MouseMove) {
+                    message.udpMotionReceipt = motionDiagnostics_.received(receivedAt);
+                }
+                injector_.enqueueMessage(std::move(message));
             }
 
             closesocket(udpSock);
@@ -897,6 +908,7 @@ private:
     std::mutex cfgMutex_;
     AppConfig config_;
     InputInjector& injector_;
+    MouseMotionDiagnostics& motionDiagnostics_;
     std::string stateDir_;
     FileTransferClient fileTransfer_;
 

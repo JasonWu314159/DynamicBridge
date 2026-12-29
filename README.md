@@ -153,5 +153,8 @@ brew install mingw-w64
 - 日誌位置：`C:\ProgramData\DynamicHelperRemote\remote.log`（自動上限 2 MB 輪替，也可在系統列 UI 點「開啟連線日誌」）
 - 檢查服務狀態：`DynamicHelperRemote.exe --status`
 - 開啟系統列 UI：`DynamicHelperRemote.exe --tray`（或直接雙擊執行檔）
+- 滑鼠診斷預設關閉。在設定視窗勾選「滑鼠診斷」，按「儲存並立即套用」。持續移動滑鼠時，在「開啟連線日誌」找 `[MouseMotion]`。
+  - `arrival gap` 是相鄰有效 UDP 位移封包抵達 Windows 接收執行緒的平均與最大間隔。手停住也會拉大此數值。
+  - `recv->SendInput` 是從收包到 Windows 的 `SendInput` 成功返回的平均與最長時間。多筆位移合併時，從該批最早的收包算起。`injection failures` 記錄重試後仍失敗的批次。
 - 前景除錯模式（僅限目前桌面）：`DynamicHelperRemote.exe --console`
 - 若 Mac 找不到 Windows：請確認兩台裝置在**同一個區域網路路由器下**、VPN 已開啟「允許區域網路（Allow LAN）」，並在 Windows 系統列 UI 填入 Mac 的區網 IP。

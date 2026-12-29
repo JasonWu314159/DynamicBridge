@@ -1,4 +1,5 @@
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -186,6 +187,8 @@ static void testConfigSaveAndLoadRoundTrip() {
     out.udpInputPort = 59621;
     out.macHost = "192.168.1.42";
     out.preferPhysicalLan = false;
+    assert(!out.mouseMotionDiagnostics);
+    out.mouseMotionDiagnostics = true;
     out.mouseSensitivity = 1.75;
     out.scrollSensitivity = 0.85;
     out.invertScroll = true;
@@ -209,6 +212,7 @@ static void testConfigSaveAndLoadRoundTrip() {
     assert(in.udpInputPort == 59621);
     assert(in.macHost == "192.168.1.42");
     assert(in.preferPhysicalLan == false);
+    assert(in.mouseMotionDiagnostics);
     assert(std::abs(in.mouseSensitivity - 1.75) < 1e-6);
     assert(std::abs(in.scrollSensitivity - 0.85) < 1e-6);
     assert(in.invertScroll == true);
@@ -369,7 +373,38 @@ static void testFileTransferProtocolAndValidation() {
     assert(rErr.kind == FileChannelResponseKind::FileError && rErr.errorMessage == "quota exceeded");
 }
 
+static void testMouseMotionDiagnostics() {
+    using namespace std::chrono_literals;
+    MouseMotionDiagnostics diagnostics;
+    const auto start = MouseMotionDiagnostics::TimePoint{} + 1s;
+    assert(diagnostics.received(start).at == MouseMotionDiagnostics::TimePoint{});
+
+    diagnostics.setEnabled(true);
+    auto oldest = diagnostics.received(start);
+    MouseMotionDiagnostics::mergeReceipt(oldest, diagnostics.received(start + 33ms));
+    assert(oldest.at == start);
+    diagnostics.injected(oldest, start + 37ms, true);
+    diagnostics.injected(oldest, start + 38ms, false);
+
+    const auto snapshot = diagnostics.takeSnapshot();
+    assert(snapshot && snapshot->received == 2);
+    assert(snapshot->receiveGap.samples == 1 && snapshot->receiveGap.maxMs == 33);
+    assert(snapshot->receiveToInject.samples == 1 && snapshot->receiveToInject.maxMs == 37);
+    assert(snapshot->injectionFailures == 1);
+    assert(!diagnostics.takeSnapshot());
+
+    diagnostics.resetReceiveGap();
+    diagnostics.received(start + 100ms);
+    assert(diagnostics.takeSnapshot()->receiveGap.samples == 0);
+
+    diagnostics.setEnabled(false);
+    diagnostics.setEnabled(true);
+    diagnostics.injected(oldest, start + 101ms, true);
+    assert(!diagnostics.takeSnapshot());
+}
+
 int main() {
+    testMouseMotionDiagnostics();
     testHandshakeAndClipboardFormat();
     testLineFramerPartialAndCoalesced();
     testScrollAndFlagsChangedParsing();

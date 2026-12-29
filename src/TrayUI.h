@@ -100,6 +100,7 @@ private:
         IdAutoUpdateCheck = 1019,
         IdCheckUpdateBtn = 1020,
         IdUninstallBtn = 1021,
+        IdMouseDiagnosticsCheck = 1022,
         MenuOpenShelf = 2000,
         MenuOpenWindow = 2001,
         MenuOpenLog = 2002,
@@ -348,6 +349,8 @@ private:
             WS_EX_CLIENTEDGE, L"EDIT", L"1.0", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
             302, y, 70, 24, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IdScrollSensEdit)), hInst, nullptr);
         SendMessageW(editScrollSens_, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont_), TRUE);
+        chkMouseDiagnostics_ = makeCtrl(L"BUTTON", L"滑鼠診斷",
+                                        BS_AUTOCHECKBOX | WS_TABSTOP, 380, y + 1, 90, 22, IdMouseDiagnosticsCheck);
 
         y += 34;
         makeCtrl(L"BUTTON", L"鍵盤快捷鍵與輸入法自訂綁定（Caps Lock / 屏蔽 Shift / 組合鍵）...",
@@ -428,6 +431,7 @@ private:
         SendMessageW(chkSyncClip_, BM_SETCHECK,
                      (cfg.syncClipboardToWindows || cfg.syncClipboardToMac) ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(chkAutoUpdate_, BM_SETCHECK, cfg.autoCheckUpdates ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(chkMouseDiagnostics_, BM_SETCHECK, cfg.mouseMotionDiagnostics ? BST_CHECKED : BST_UNCHECKED, 0);
 
         char numBuf[32]{};
         std::snprintf(numBuf, sizeof(numBuf), "%.2g", cfg.mouseSensitivity);
@@ -446,6 +450,7 @@ private:
         cfg.syncClipboardToWindows = syncClip;
         cfg.syncClipboardToMac = syncClip;
         cfg.autoCheckUpdates = (SendMessageW(chkAutoUpdate_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        cfg.mouseMotionDiagnostics = (SendMessageW(chkMouseDiagnostics_, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
         try {
             double ms = std::stod(getEditUtf8(editMouseSens_));
@@ -879,6 +884,7 @@ private:
     HWND editMouseSens_ = nullptr;
     HWND editScrollSens_ = nullptr;
     HWND chkAutoUpdate_ = nullptr;
+    HWND chkMouseDiagnostics_ = nullptr;
     HWND lblDropZone_ = nullptr;
     HWND lblNotice_ = nullptr;
     bool updateCheckInFlight_ = false;

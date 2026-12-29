@@ -47,8 +47,8 @@ public:
     using ShelfClearCallback = std::function<void()>;
     using ControlStateCallback = std::function<void(bool, bool, ScreenEdge, double, double)>;
 
-    explicit InputInjector(const AppConfig& config, std::string stateDir = "")
-        : config_(config), stateDir_(std::move(stateDir)) {}
+    InputInjector(const AppConfig& config, std::string stateDir, MouseMotionDiagnostics& motionDiagnostics)
+        : config_(config), stateDir_(std::move(stateDir)), motionDiagnostics_(motionDiagnostics) {}
 
     ~InputInjector() { stop(); }
 
@@ -161,6 +161,7 @@ public:
                 queue_.back().eventType == msg.eventType) {
                 queue_.back().deltaX += msg.deltaX;
                 queue_.back().deltaY += msg.deltaY;
+                MouseMotionDiagnostics::mergeReceipt(queue_.back().udpMotionReceipt, msg.udpMotionReceipt);
                 shouldNotify = false;
             } else {
                 // Bound queue size to prevent unbounded backlog during bursts
@@ -242,6 +243,7 @@ private:
                                queue_.front().eventType == msg.eventType) {
                             msg.deltaX += queue_.front().deltaX;
                             msg.deltaY += queue_.front().deltaY;
+                            MouseMotionDiagnostics::mergeReceipt(msg.udpMotionReceipt, queue_.front().udpMotionReceipt);
                             queue_.pop_front();
                         }
                     }
@@ -526,13 +528,13 @@ private:
             case MacEventType::MouseMoved: {
                 const bool canReturn = !leftButtonDown_ && !rightButtonDown_ && !middleButtonDown_ &&
                                        !xButton1Down_ && !xButton2Down_ && pressedModifiers_.empty();
-                injectMouseMove(msg.deltaX, msg.deltaY, canReturn);
+                injectMouseMove(msg.deltaX, msg.deltaY, canReturn, msg.udpMotionReceipt);
                 break;
             }
             case MacEventType::LeftMouseDragged:
             case MacEventType::RightMouseDragged:
             case MacEventType::OtherMouseDragged:
-                injectMouseMove(msg.deltaX, msg.deltaY, false);
+                injectMouseMove(msg.deltaX, msg.deltaY, false, msg.udpMotionReceipt);
                 break;
 
             case MacEventType::LeftMouseDown:
@@ -1044,7 +1046,8 @@ private:
         }
     }
 
-    void injectMouseMove(double rawDx, double rawDy, bool allowEdgeReturn = false) {
+    void injectMouseMove(double rawDx, double rawDy, bool allowEdgeReturn = false,
+                         MouseMotionDiagnostics::Receipt receipt = {}) {
         accumX_ += rawDx * config_.mouseSensitivity;
         accumY_ += rawDy * config_.mouseSensitivity;
         const LONG dx = static_cast<LONG>(std::trunc(accumX_));
@@ -1058,7 +1061,10 @@ private:
             input.mi.dx = dx;
             input.mi.dy = dy;
             input.mi.dwFlags = MOUSEEVENTF_MOVE;
-            sendInputWithDesktopRetry(input);
+            const bool injected = sendInputWithDesktopRetry(input);
+            if (receipt.at != MouseMotionDiagnostics::TimePoint{}) {
+                motionDiagnostics_.injected(receipt, MouseMotionDiagnostics::Clock::now(), injected);
+            }
         }
 
         if (allowEdgeReturn) {
@@ -1125,14 +1131,14 @@ private:
         sendInputWithDesktopRetry(input);
     }
 
-    void sendInputWithDesktopRetry(INPUT& input) {
+    bool sendInputWithDesktopRetry(INPUT& input) {
         if (SendInput(1, &input, sizeof(INPUT)) == 1) {
-            return;
+            return true;
         }
         // If SendInput fails (typically right as Windows switches Default <-> Winlogon),
         // force-reattach to the active input desktop and retry once.
         desktop_.ensureAttachedToActiveInputDesktop(true);
-        SendInput(1, &input, sizeof(INPUT));
+        return SendInput(1, &input, sizeof(INPUT)) == 1;
     }
 
     void releaseAllModifiers() {
@@ -1179,6 +1185,7 @@ private:
 
     AppConfig config_;
     std::string stateDir_;
+    MouseMotionDiagnostics& motionDiagnostics_;
     DesktopAttacher desktop_;
 
     std::atomic<bool> running_{false};

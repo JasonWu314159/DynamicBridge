@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "MouseMotionDiagnostics.h"
+
 namespace dh {
 
 // Exact macOS CGEventType rawValue constants emitted by DynamicHelper/RemoteInputInterceptor.swift
@@ -90,6 +92,7 @@ struct RemoteInputMessage {
     double scrollDeltaX = 0.0;
     double scrollDeltaY = 0.0;
     bool scrollContinuous = false;        // true: trackpad pixel delta; false: mouse wheel notch
+    MouseMotionDiagnostics::Receipt udpMotionReceipt; // Local diagnostic metadata only.
 };
 
 /// 18-byte big-endian binary UDP packet for ultra-low-latency mouse moves & smooth scrolling.

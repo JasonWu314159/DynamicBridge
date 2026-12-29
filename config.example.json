@@ -5,6 +5,7 @@
   "deviceName": "",
   "macHost": "",
   "preferPhysicalLan": true,
+  "mouseMotionDiagnostics": false,
   "mouseSensitivity": 1.0,
   "scrollSensitivity": 1.0,
   "invertScroll": false,

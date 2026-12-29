@@ -104,10 +104,28 @@ int runAgentLoop(DWORD sessionId, bool isConsoleMode) {
     HANDLE toastEvt = dh::ToastIPC::createCrossSessionEvent(dh::ToastIPC::kToastEventName);
     HANDLE shelfChangedEvt = dh::ToastIPC::createCrossSessionEvent(dh::ShelfStore::kShelfChangedEventName);
 
-    dh::InputInjector injector(cfg, dataDir);
+    dh::MouseMotionDiagnostics motionDiagnostics;
+    motionDiagnostics.setEnabled(cfg.mouseMotionDiagnostics);
+    auto reportMouseMotion = [&motionDiagnostics] {
+        if (const auto snapshot = motionDiagnostics.takeSnapshot()) {
+            char line[320]{};
+            std::snprintf(line, sizeof(line),
+                "[MouseMotion] UDP packets=%llu arrival samples=%llu arrival gap avg=%.2fms max=%.2fms "
+                "injected=%llu recv->SendInput avg=%.2fms max=%.2fms injection failures=%llu",
+                static_cast<unsigned long long>(snapshot->received),
+                static_cast<unsigned long long>(snapshot->receiveGap.samples),
+                snapshot->receiveGap.averageMs(), snapshot->receiveGap.maxMs,
+                static_cast<unsigned long long>(snapshot->receiveToInject.samples),
+                snapshot->receiveToInject.averageMs(), snapshot->receiveToInject.maxMs,
+                static_cast<unsigned long long>(snapshot->injectionFailures));
+            dh::Logger::instance().info(line);
+        }
+    };
+
+    dh::InputInjector injector(cfg, dataDir, motionDiagnostics);
     injector.start();
 
-    dh::NetworkClient client(cfg, injector, dataDir);
+    dh::NetworkClient client(cfg, injector, dataDir, motionDiagnostics);
     if (!client.start()) {
         injector.stop();
         if (shelfCmdEvt) CloseHandle(shelfCmdEvt);
@@ -116,6 +134,15 @@ int runAgentLoop(DWORD sessionId, bool isConsoleMode) {
         return 1;
     }
 
+    ULONGLONG nextMotionReport = GetTickCount64() + 1000;
+    auto reportMouseMotionIfDue = [&] {
+        if (!motionDiagnostics.enabled()) return;
+        const auto now = GetTickCount64();
+        if (now >= nextMotionReport) {
+            reportMouseMotion();
+            nextMotionReport = now + 1000;
+        }
+    };
     if (stopEvt) {
         while (true) {
             HANDLE handles[3]{};
@@ -126,7 +153,8 @@ int runAgentLoop(DWORD sessionId, bool isConsoleMode) {
             const DWORD shelfIdx = shelfCmdEvt ? count : 99;
             if (shelfCmdEvt) handles[count++] = shelfCmdEvt;
 
-            DWORD res = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
+            const DWORD waitMs = motionDiagnostics.enabled() ? 1000 : INFINITE;
+            DWORD res = WaitForMultipleObjects(count, handles, FALSE, waitMs);
             if (res == WAIT_OBJECT_0) {
                 break;
             }
@@ -137,6 +165,10 @@ int runAgentLoop(DWORD sessionId, bool isConsoleMode) {
                     (updated.macHost.empty() ? "<auto>" : updated.macHost) +
                     ", preferPhysicalLan=" + (updated.preferPhysicalLan ? "true" : "false") +
                     ", swapCmdCtrl=" + (updated.swapCommandAndControl ? "true" : "false") + ")");
+                if (updated.mouseMotionDiagnostics != motionDiagnostics.enabled()) {
+                    if (!updated.mouseMotionDiagnostics) reportMouseMotion();
+                    motionDiagnostics.setEnabled(updated.mouseMotionDiagnostics);
+                }
                 injector.updateConfig(updated);
                 client.updateConfig(updated);
             } else if (shelfCmdEvt && res == WAIT_OBJECT_0 + shelfIdx) {
@@ -144,16 +176,19 @@ int runAgentLoop(DWORD sessionId, bool isConsoleMode) {
                     client.handleShelfCommand(*cmd);
                 }
             }
+            reportMouseMotionIfDue();
         }
     } else {
         while (!gConsoleStop.load(std::memory_order_relaxed)) {
             Sleep(250);
+            reportMouseMotionIfDue();
         }
     }
 
     dh::Logger::instance().info("Shutting down agent...");
     client.stop();
     injector.stop();
+    if (motionDiagnostics.enabled()) reportMouseMotion();
 
     if (shelfChangedEvt) CloseHandle(shelfChangedEvt);
     if (toastEvt) CloseHandle(toastEvt);

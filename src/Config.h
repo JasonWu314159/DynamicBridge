@@ -10,7 +10,7 @@
 
 namespace dh {
 
-inline constexpr const char* kAppVersion = "1.2.2";
+inline constexpr const char* kAppVersion = "1.2.3";
 
 // Modifier bitmasks shared by KeyBindingRule:
 // Mac source mods:     1 = Cmd, 2 = Ctrl, 4 = Opt/Alt, 8 = Shift
@@ -37,6 +37,7 @@ struct AppConfig {
     std::string deviceName;               // Empty -> use Windows COMPUTERNAME
     std::string macHost;                  // Optional direct Mac LAN IP or .local hostname (bypasses UDP broadcast issues under VPN)
     bool preferPhysicalLan = true;        // Bind LAN connections to physical Wi-Fi/Ethernet NIC to bypass VPN tunnels
+    bool mouseMotionDiagnostics = false;  // Log aggregated UDP mouse timings
     double mouseSensitivity = 1.0;        // Relative movement scale factor
     double scrollSensitivity = 1.0;       // Scroll wheel multiplier
     bool invertScroll = false;            // Flip scroll direction if desired
@@ -151,6 +152,9 @@ inline AppConfig loadConfigFromFile(const std::string& path) {
     if (detail::findJsonKeyValue(json, "preferPhysicalLan", val)) {
         cfg.preferPhysicalLan = (val == "true");
     }
+    if (detail::findJsonKeyValue(json, "mouseMotionDiagnostics", val)) {
+        cfg.mouseMotionDiagnostics = (val == "true");
+    }
     if (detail::findJsonKeyValue(json, "mouseSensitivity", val)) {
         try {
             double v = std::stod(val);
@@ -260,6 +264,7 @@ inline bool saveConfigToFile(const std::string& path, const AppConfig& cfg) {
          << "  \"deviceName\": \"" << protocol::escapeJsonString(cfg.deviceName) << "\",\n"
          << "  \"macHost\": \"" << protocol::escapeJsonString(cfg.macHost) << "\",\n"
          << "  \"preferPhysicalLan\": " << (cfg.preferPhysicalLan ? "true" : "false") << ",\n"
+         << "  \"mouseMotionDiagnostics\": " << (cfg.mouseMotionDiagnostics ? "true" : "false") << ",\n"
          << "  \"mouseSensitivity\": " << cfg.mouseSensitivity << ",\n"
          << "  \"scrollSensitivity\": " << cfg.scrollSensitivity << ",\n"
          << "  \"invertScroll\": " << (cfg.invertScroll ? "true" : "false") << ",\n"
