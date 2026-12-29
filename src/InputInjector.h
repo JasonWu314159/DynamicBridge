@@ -15,6 +15,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -256,6 +257,13 @@ private:
                     releaseAllModifiers();
                 }
                 config_ = nextConfig;
+                Logger::instance().info(
+                    "Applied key config (capsLockSwitchesIME=" +
+                    std::string(config_.capsLockSwitchesIME ? "true" : "false") +
+                    ", capsLockImeTrigger=" + config_.capsLockImeTrigger +
+                    ", blockShiftImeToggle=" + (config_.blockShiftImeToggle ? "true" : "false") +
+                    ", attachPngFileOnScreenshot=" + (config_.attachPngFileOnScreenshot ? "true" : "false") +
+                    ", rules=" + std::to_string(config_.keyBindings.size()) + ")");
             }
 
             if (shouldReset) {
@@ -353,9 +361,11 @@ private:
 
             // Periodic clipboard & desktop maintenance (never poll OpenInputDesktop while actively moving mouse;
             // SendInput failure already triggers immediate desktop reattachment on Winlogon/UAC switches).
-            if (running_.load(std::memory_order_relaxed) && isConnected_.load(std::memory_order_relaxed)) {
+            const bool connected = isConnected_.load(std::memory_order_relaxed);
+            if (running_.load(std::memory_order_relaxed) && (connected || config_.attachPngFileOnScreenshot)) {
                 const ULONGLONG nowTick = GetTickCount64();
-                if (!hasMsg || (nowTick - lastClipboardPollTick_ >= 150)) {
+                const ULONGLONG pollIntervalMs = connected ? 150 : 200;
+                if ((!hasMsg && connected) || (nowTick - lastClipboardPollTick_ >= pollIntervalMs)) {
                     lastClipboardPollTick_ = nowTick;
                     if (!hasMsg) {
                         desktop_.ensureAttachedToActiveInputDesktop(false);
@@ -378,8 +388,10 @@ private:
     void markControlStartedIfNeeded() {
         if (isControlling_) return;
         isControlling_ = true;
-        // Refresh baseline so historical clipboard contents are never pushed on session enter
-        lastClipboardSeq_ = GetClipboardSequenceNumber();
+        // Refresh baseline only for legacy V1 sessions; V2 monitors clipboard continuously
+        if (!fileSessionActive_ || fileSessionVersion_ < 2) {
+            lastClipboardSeq_ = GetClipboardSequenceNumber();
+        }
         notifyControlStateChanged();
         ToastIPC::publishToast(stateDir_, ToastTone::Info, "正在被 Mac 遠端控制", "可按 ⌥⌘Esc 或移至邊緣返回", 3500);
     }
@@ -477,18 +489,29 @@ private:
         if (seq == lastClipboardSeq_) return;
         lastClipboardSeq_ = seq;
 
+        const bool connected = isConnected_.load(std::memory_order_relaxed);
+
         // Priority 1: CF_HDROP file clipboard (never send text paths if clipboard holds files!)
         if (ClipboardSync::hasFileList()) {
+            if (!connected) return;
             if (!fileSessionActive_) {
+                Logger::instance().info("Clipboard CF_HDROP skipped: fileSession not active");
                 return;
             }
             if (fileSessionVersion_ < 2 && !isControlling_) {
                 return;
             }
             auto paths = ClipboardSync::readFileList();
-            if (!paths.has_value()) return;
-            auto validated = ClipboardSync::validateLocalUploadFiles(*paths);
+            if (!paths.has_value()) {
+                Logger::instance().warn("Clipboard CF_HDROP detected but readFileList returned empty");
+                return;
+            }
+            std::string failReason;
+            auto validated = ClipboardSync::validateLocalUploadFiles(*paths, &failReason);
             if (!validated.has_value()) {
+                const std::string firstPath = paths->empty() ? "" : wideToUtf8((*paths)[0]);
+                Logger::instance().warn("Clipboard file upload rejected: " + failReason +
+                                        " (firstPath=" + firstPath + ")");
                 ToastIPC::publishToast(stateDir_, ToastTone::Warning,
                                        "無法同步所選項目", "支援檔案與資料夾（≤ 1024 檔 / 2 GiB，不含捷徑）", 3800);
                 return;
@@ -505,21 +528,61 @@ private:
         }
 
         // Priority 2: Plain text clipboard
-        if (!config_.syncClipboardToMac) return;
-        auto text = ClipboardSync::readUtf8Text();
-        if (!text.has_value() || text->empty() || *text == lastClipboardText_) {
+        if (connected && config_.syncClipboardToMac) {
+            auto text = ClipboardSync::readUtf8Text();
+            if (text.has_value() && !text->empty()) {
+                if (*text == lastClipboardText_) {
+                    return;
+                }
+                lastClipboardText_ = *text;
+
+                ClipboardOutCallback cb;
+                {
+                    std::lock_guard<std::mutex> lock(cbMutex_);
+                    cb = clipboardOutCb_;
+                }
+                if (cb) {
+                    cb(*text);
+                    ToastIPC::publishToast(stateDir_, ToastTone::Clipboard, "已同步剪貼簿至 Mac", "", 3000);
+                }
+                return;
+            }
+        } else if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
             return;
         }
-        lastClipboardText_ = *text;
 
-        ClipboardOutCallback cb;
-        {
-            std::lock_guard<std::mutex> lock(cbMutex_);
-            cb = clipboardOutCb_;
-        }
-        if (cb) {
-            cb(*text);
-            ToastIPC::publishToast(stateDir_, ToastTone::Clipboard, "已同步剪貼簿至 Mac", "", 3000);
+        // Priority 3: Clipboard image ("PNG" / CF_DIB / CF_BITMAP)
+        if (ClipboardSync::hasImage()) {
+            const bool canUploadToMac = connected && fileSessionActive_ && (fileSessionVersion_ >= 2 || isControlling_);
+            const bool shouldAttachLocalPng = config_.attachPngFileOnScreenshot;
+            if (!shouldAttachLocalPng && !canUploadToMac) {
+                return;
+            }
+            std::string imgErr;
+            auto captured = ClipboardSync::captureClipboardImage(stateDir_, &imgErr);
+            if (!captured.has_value()) {
+                Logger::instance().warn("Clipboard image capture failed: " + imgErr);
+                return;
+            }
+            if (shouldAttachLocalPng) {
+                const bool enhanced = ClipboardSync::writeImageAndFile(
+                    captured->file.fullPath, captured->pngBytes, captured->dibBytes, seq);
+                if (enhanced) {
+                    // Prevent our own CF_HDROP rewrite from re-triggering Priority 1 upload
+                    lastClipboardSeq_ = GetClipboardSequenceNumber();
+                    Logger::instance().info("Enhanced screenshot clipboard with PNG file: " + captured->file.relPathUtf8);
+                }
+            }
+            if (canUploadToMac) {
+                ClipboardFilesOutCallback cb;
+                {
+                    std::lock_guard<std::mutex> lock(cbMutex_);
+                    cb = clipboardFilesOutCb_;
+                }
+                if (cb) {
+                    cb({ captured->file });
+                }
+            }
         }
     }
 
@@ -644,6 +707,33 @@ private:
         }
     }
 
+    bool ensureWindowsCapsLockOff() {
+        if ((GetKeyState(VK_CAPITAL) & 1) == 0) {
+            return false;
+        }
+        const WinKeyMapping caps{ 0x3A, false, VK_CAPITAL };
+        injectVirtualKey(caps, true);
+        Sleep(15);
+        injectVirtualKey(caps, false);
+        Sleep(15);
+        return true;
+    }
+
+    bool triggerCapsLockImeToggle() {
+        const bool clearedWinCaps = ensureWindowsCapsLockOff();
+        if (config_.capsLockImeTrigger == "ctrl+space") {
+            fireWindowsCombo(kModCtrl, 0x2C);
+        } else if (config_.capsLockImeTrigger == "win+space") {
+            fireWindowsCombo(kModMeta, 0x2C);
+        } else if (config_.capsLockImeTrigger == "alt+shift") {
+            fireWindowsCombo(kModAlt | kModShift, 0);
+        } else {
+            // Default: clean bare Left Shift tap (Microsoft Bopomofo / Pinyin 中英切換)
+            fireWindowsCombo(kModShift, 0);
+        }
+        return clearedWinCaps;
+    }
+
     void fireWindowsCombo(uint8_t dstMods, uint16_t dstHidUsage) {
         // Temporarily release held remote modifiers so source mods do not leak into the mapped combo
         std::vector<uint16_t> suspended(pressedModifiers_.begin(), pressedModifiers_.end());
@@ -652,8 +742,11 @@ private:
                 injectKeyboard(*mapping, false);
             }
         }
+        if (!suspended.empty()) {
+            Sleep(10);
+        }
 
-        // Press target Windows modifiers
+        // Press target Windows modifiers using both wVk and wScan so Windows 11 TSF IMEs receive them reliably
         std::vector<WinKeyMapping> targetMods;
         if (dstMods & kModMeta)  targetMods.push_back(WinKeyMapping{ 0x5B, true,  VK_LWIN });
         if (dstMods & kModCtrl)  targetMods.push_back(WinKeyMapping{ 0x1D, false, VK_LCONTROL });
@@ -661,22 +754,35 @@ private:
         if (dstMods & kModShift) targetMods.push_back(WinKeyMapping{ 0x2A, false, VK_LSHIFT });
 
         for (const auto& m : targetMods) {
-            injectKeyboard(m, true);
+            injectVirtualKey(m, true);
         }
 
         if (dstHidUsage != 0) {
-            if (auto targetKey = keymap::winKeyFromHidUsage(dstHidUsage, false)) {
-                injectKeyboard(*targetKey, true);
-                injectKeyboard(*targetKey, false);
+            if (!targetMods.empty()) {
+                Sleep(18);
             }
+            if (auto targetKey = keymap::winKeyFromHidUsage(dstHidUsage, false)) {
+                injectVirtualKey(*targetKey, true);
+                Sleep(18);
+                injectVirtualKey(*targetKey, false);
+            }
+            if (!targetMods.empty()) {
+                Sleep(15);
+            }
+        } else if (!targetMods.empty()) {
+            // Keep bare modifier / modifier-only combos held briefly so TSF sees DOWN before UP clears key state
+            Sleep(20);
         }
 
         // Release target Windows modifiers in reverse order
         for (auto it = targetMods.rbegin(); it != targetMods.rend(); ++it) {
-            injectKeyboard(*it, false);
+            injectVirtualKey(*it, false);
         }
 
         // Restore previously held user modifiers
+        if (!suspended.empty()) {
+            Sleep(10);
+        }
         for (uint16_t modUsage : suspended) {
             if (auto mapping = keymap::winKeyFromHidUsage(modUsage, config_.swapCommandAndControl)) {
                 injectKeyboard(*mapping, true);
@@ -717,6 +823,16 @@ private:
             }
         }
 
+        if (isDown && hidUsage == 0x39 && config_.capsLockSwitchesIME &&
+            (currentMacModifierMask() & kModShift) == 0) {
+            swallowedKeys_.insert(hidUsage);
+            const bool clearedWinCaps = triggerCapsLockImeToggle();
+            Logger::instance().info(
+                "CapsLock(keyDown) -> IME toggle (trigger=" + config_.capsLockImeTrigger +
+                ", clearedWinCaps=" + (clearedWinCaps ? "true" : "false") + ")");
+            return;
+        }
+
         auto mapping = keymap::winKeyFromHidUsage(hidUsage, config_.swapCommandAndControl);
         if (!mapping.has_value()) return;
 
@@ -732,30 +848,51 @@ private:
         // Caps Lock (macKeyCode 57 / HID 0x39) toggles on flagsChanged
         if (msg.macKeyCode == 57) {
             shiftTappedAlone_ = false;
+            const auto now = std::chrono::steady_clock::now();
+            const std::string pressedStr = msg.modifierPressed.has_value()
+                ? (*msg.modifierPressed ? "true" : "false")
+                : "none";
+            if (lastCapsLockEventTime_ != std::chrono::steady_clock::time_point{} &&
+                msg.modifierPressed.has_value() &&
+                lastCapsLockPressed_.has_value() &&
+                *lastCapsLockPressed_ == *msg.modifierPressed &&
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - lastCapsLockEventTime_).count() < 35) {
+                Logger::instance().info(
+                    "CapsLock bounce ignored (pressed=" + pressedStr + ")");
+                return;
+            }
+            lastCapsLockEventTime_ = now;
+            lastCapsLockPressed_ = msg.modifierPressed;
+
             const uint8_t curMods = currentMacModifierMask();
             if (const auto* rule = findMatchingKeyBinding(curMods, 0x39)) {
+                Logger::instance().info(
+                    "CapsLock -> custom rule (action=" + rule->action +
+                    ", mods=" + std::to_string(static_cast<int>(curMods)) +
+                    ", pressed=" + pressedStr + ")");
                 if (rule->action == "remap") {
                     fireWindowsCombo(rule->dstMods, rule->dstHidUsage);
                 }
                 return;
             }
             if (config_.capsLockSwitchesIME && (curMods & kModShift) == 0) {
-                if (config_.capsLockImeTrigger == "ctrl+space") {
-                    fireWindowsCombo(kModCtrl, 0x2C);
-                } else if (config_.capsLockImeTrigger == "win+space") {
-                    fireWindowsCombo(kModMeta, 0x2C);
-                } else if (config_.capsLockImeTrigger == "alt+shift") {
-                    fireWindowsCombo(kModAlt | kModShift, 0);
-                } else {
-                    // Default: clean bare Left Shift tap (Microsoft Bopomofo / Pinyin 中英切換)
-                    fireWindowsCombo(kModShift, 0);
-                }
+                const bool clearedWinCaps = triggerCapsLockImeToggle();
+                Logger::instance().info(
+                    "CapsLock -> IME toggle (trigger=" + config_.capsLockImeTrigger +
+                    ", pressed=" + pressedStr +
+                    ", clearedWinCaps=" + (clearedWinCaps ? "true" : "false") + ")");
                 return;
             }
             if (auto mapping = keymap::winKeyFromHidUsage(0x39, false)) {
-                injectKeyboard(*mapping, true);
-                injectKeyboard(*mapping, false);
+                injectVirtualKey(*mapping, true);
+                Sleep(15);
+                injectVirtualKey(*mapping, false);
             }
+            Logger::instance().info(
+                "CapsLock -> native VK_CAPITAL (capsLockSwitchesIME=" +
+                std::string(config_.capsLockSwitchesIME ? "true" : "false") +
+                ", mods=" + std::to_string(static_cast<int>(curMods)) +
+                ", pressed=" + pressedStr + ")");
             return;
         }
 
@@ -1131,6 +1268,28 @@ private:
         sendInputWithDesktopRetry(input);
     }
 
+    void injectVirtualKey(const WinKeyMapping& mapping, bool isDown) {
+        INPUT input{};
+        input.type = INPUT_KEYBOARD;
+        if (mapping.vkFallback != 0) {
+            input.ki.wVk = mapping.vkFallback;
+            input.ki.wScan = mapping.scanCode;
+            if (mapping.extended) {
+                input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+            }
+        } else if (mapping.scanCode != 0) {
+            input.ki.wScan = mapping.scanCode;
+            input.ki.dwFlags = KEYEVENTF_SCANCODE;
+            if (mapping.extended) {
+                input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+            }
+        }
+        if (!isDown) {
+            input.ki.dwFlags |= KEYEVENTF_KEYUP;
+        }
+        sendInputWithDesktopRetry(input);
+    }
+
     bool sendInputWithDesktopRetry(INPUT& input) {
         if (SendInput(1, &input, sizeof(INPUT)) == 1) {
             return true;
@@ -1159,6 +1318,8 @@ private:
         pressedKeys_.clear();
         swallowedKeys_.clear();
         shiftTappedAlone_ = false;
+        lastCapsLockEventTime_ = {};
+        lastCapsLockPressed_.reset();
         releaseAllModifiers();
 
         if (leftButtonDown_) {
@@ -1230,6 +1391,8 @@ private:
     std::set<uint16_t> swallowedKeys_;
     std::set<uint16_t> pressedModifiers_;
     bool shiftTappedAlone_ = false;
+    std::chrono::steady_clock::time_point lastCapsLockEventTime_{};
+    std::optional<bool> lastCapsLockPressed_;
     bool leftButtonDown_ = false;
     bool rightButtonDown_ = false;
     bool middleButtonDown_ = false;

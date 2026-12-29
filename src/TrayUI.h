@@ -101,6 +101,7 @@ private:
         IdCheckUpdateBtn = 1020,
         IdUninstallBtn = 1021,
         IdMouseDiagnosticsCheck = 1022,
+        IdAttachPngOnScreenshotCheck = 1023,
         MenuOpenShelf = 2000,
         MenuOpenWindow = 2001,
         MenuOpenLog = 2002,
@@ -155,7 +156,7 @@ private:
         RegisterClassExW(&wc);
 
         const int winW = 500;
-        const int winH = 640;
+        const int winH = 668;
         const int screenW = GetSystemMetrics(SM_CXSCREEN);
         const int screenH = GetSystemMetrics(SM_CYSCREEN);
         const int x = (screenW - winW) / 2;
@@ -336,6 +337,10 @@ private:
                                     BS_AUTOCHECKBOX | WS_TABSTOP, 24, y, 220, 22, IdInvertScrollCheck);
         chkSyncClip_ = makeCtrl(L"BUTTON", L"雙向同步剪貼簿",
                                 BS_AUTOCHECKBOX | WS_TABSTOP, 250, y, 200, 22, IdSyncClipboardCheck);
+        y += 24;
+        chkAttachPngOnScreenshot_ = makeCtrl(
+            L"BUTTON", L"截圖自動附帶 PNG 檔案（可在任何地方貼上 .png 並同步至 Mac）",
+            BS_AUTOCHECKBOX | WS_TABSTOP, 24, y, 450, 22, IdAttachPngOnScreenshotCheck);
 
         y += 30;
         makeCtrl(L"STATIC", L"滑鼠靈敏度：", SS_LEFT, 24, y + 3, 95, 20, 0);
@@ -430,6 +435,8 @@ private:
         SendMessageW(chkInvertScroll_, BM_SETCHECK, cfg.invertScroll ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(chkSyncClip_, BM_SETCHECK,
                      (cfg.syncClipboardToWindows || cfg.syncClipboardToMac) ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(chkAttachPngOnScreenshot_, BM_SETCHECK,
+                     cfg.attachPngFileOnScreenshot ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(chkAutoUpdate_, BM_SETCHECK, cfg.autoCheckUpdates ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(chkMouseDiagnostics_, BM_SETCHECK, cfg.mouseMotionDiagnostics ? BST_CHECKED : BST_UNCHECKED, 0);
 
@@ -449,6 +456,7 @@ private:
         bool syncClip = (SendMessageW(chkSyncClip_, BM_GETCHECK, 0, 0) == BST_CHECKED);
         cfg.syncClipboardToWindows = syncClip;
         cfg.syncClipboardToMac = syncClip;
+        cfg.attachPngFileOnScreenshot = (SendMessageW(chkAttachPngOnScreenshot_, BM_GETCHECK, 0, 0) == BST_CHECKED);
         cfg.autoCheckUpdates = (SendMessageW(chkAutoUpdate_, BM_GETCHECK, 0, 0) == BST_CHECKED);
         cfg.mouseMotionDiagnostics = (SendMessageW(chkMouseDiagnostics_, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
@@ -881,6 +889,7 @@ private:
     HWND chkSwapCmdCtrl_ = nullptr;
     HWND chkInvertScroll_ = nullptr;
     HWND chkSyncClip_ = nullptr;
+    HWND chkAttachPngOnScreenshot_ = nullptr;
     HWND editMouseSens_ = nullptr;
     HWND editScrollSens_ = nullptr;
     HWND chkAutoUpdate_ = nullptr;

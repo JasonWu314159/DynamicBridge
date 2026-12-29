@@ -198,6 +198,8 @@ static void testConfigSaveAndLoadRoundTrip() {
     out.blockShiftImeToggle = true;
     out.syncClipboardToWindows = true;
     out.syncClipboardToMac = false;
+    assert(out.attachPngFileOnScreenshot == true);
+    out.attachPngFileOnScreenshot = false;
     out.enableCtrlAltDelSAS = true;
     out.githubRepo = "JasonWu314159/DynamicBridge";
     out.autoCheckUpdates = false;
@@ -222,6 +224,7 @@ static void testConfigSaveAndLoadRoundTrip() {
     assert(in.blockShiftImeToggle == true);
     assert(in.syncClipboardToWindows == true);
     assert(in.syncClipboardToMac == false);
+    assert(in.attachPngFileOnScreenshot == false);
     assert(in.enableCtrlAltDelSAS == true);
     assert(in.githubRepo == "JasonWu314159/DynamicBridge");
     assert(in.autoCheckUpdates == false);

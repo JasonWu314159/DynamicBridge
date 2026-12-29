@@ -10,7 +10,7 @@
 
 namespace dh {
 
-inline constexpr const char* kAppVersion = "1.2.3";
+inline constexpr const char* kAppVersion = "1.2.4";
 
 // Modifier bitmasks shared by KeyBindingRule:
 // Mac source mods:     1 = Cmd, 2 = Ctrl, 4 = Opt/Alt, 8 = Shift
@@ -48,6 +48,7 @@ struct AppConfig {
     std::vector<KeyBindingRule> keyBindings; // User-defined custom shortcut remap / block rules
     bool syncClipboardToWindows = true;   // Apply Mac clipboard on connect (Default desktop only)
     bool syncClipboardToMac = true;       // Push Windows clipboard changes back to Mac (Default desktop only)
+    bool attachPngFileOnScreenshot = true; // Auto-attach PNG CF_HDROP alongside PNG/DIB on Windows screenshots
     bool enableCtrlAltDelSAS = true;      // Trigger Windows SAS on Ctrl+Alt+Delete when on Winlogon
     std::string githubRepo = "JasonWu314159/DynamicBridge"; // GitHub owner/repo for Releases auto-update
     bool autoCheckUpdates = true;         // Check GitHub Releases automatically on startup
@@ -191,6 +192,9 @@ inline AppConfig loadConfigFromFile(const std::string& path) {
     if (detail::findJsonKeyValue(json, "syncClipboardToMac", val)) {
         cfg.syncClipboardToMac = (val == "true");
     }
+    if (detail::findJsonKeyValue(json, "attachPngFileOnScreenshot", val)) {
+        cfg.attachPngFileOnScreenshot = (val == "true");
+    }
     if (detail::findJsonKeyValue(json, "enableCtrlAltDelSAS", val)) {
         cfg.enableCtrlAltDelSAS = (val == "true");
     }
@@ -274,6 +278,7 @@ inline bool saveConfigToFile(const std::string& path, const AppConfig& cfg) {
          << "  \"blockShiftImeToggle\": " << (cfg.blockShiftImeToggle ? "true" : "false") << ",\n"
          << "  \"syncClipboardToWindows\": " << (cfg.syncClipboardToWindows ? "true" : "false") << ",\n"
          << "  \"syncClipboardToMac\": " << (cfg.syncClipboardToMac ? "true" : "false") << ",\n"
+         << "  \"attachPngFileOnScreenshot\": " << (cfg.attachPngFileOnScreenshot ? "true" : "false") << ",\n"
          << "  \"enableCtrlAltDelSAS\": " << (cfg.enableCtrlAltDelSAS ? "true" : "false") << ",\n"
          << "  \"githubRepo\": \"" << protocol::escapeJsonString(cfg.githubRepo) << "\",\n"
          << "  \"autoCheckUpdates\": " << (cfg.autoCheckUpdates ? "true" : "false") << ",\n"

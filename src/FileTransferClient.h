@@ -151,6 +151,9 @@ public:
 
         SessionSnapshot snap = snapshotSession();
         if (!snap.valid) {
+            Logger::instance().warn("File upload skipped: no active fileTransfer session (action=" + action + ")");
+            ToastIPC::publishToast(stateDir_, ToastTone::Warning,
+                                   "無法傳輸複製的檔案", "尚未與 Mac 建立檔案傳輸連線", 3500);
             return false;
         }
 
@@ -166,34 +169,25 @@ public:
                 manifest.push_back(FileManifestEntry{ f.relPathUtf8, 0, true });
                 continue;
             }
-            HANDLE h = CreateFileW(
-                f.fullPath.c_str(),
-                GENERIC_READ,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                nullptr,
-                OPEN_EXISTING,
-                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
-                nullptr);
+            uint64_t exactSize = 0;
+            std::string reason;
+            HANDLE h = ClipboardSync::openSafeReadableFile(f.fullPath, true, exactSize, &reason);
             if (h == INVALID_HANDLE_VALUE) {
+                Logger::instance().warn("File upload open failed: " + f.relPathUtf8 + " (" + reason + ")");
+                ToastIPC::publishToast(stateDir_, ToastTone::Warning,
+                                       "無法讀取複製的檔案", reason, 3800);
                 closeUploadHandles(opened);
                 return false;
             }
-            BY_HANDLE_FILE_INFORMATION info{};
-            if (!GetFileInformationByHandle(h, &info) ||
-                (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
-                (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-                (info.dwFileAttributes & FILE_ATTRIBUTE_DEVICE) != 0) {
-                CloseHandle(h);
-                closeUploadHandles(opened);
-                return false;
-            }
-            const uint64_t exactSize =
-                (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | static_cast<uint64_t>(info.nFileSizeLow);
             opened.push_back(OpenUploadFile{ h, f.relPathUtf8, exactSize, false });
             manifest.push_back(FileManifestEntry{ f.relPathUtf8, exactSize, false });
         }
 
         if (!protocol::validateFileManifest(manifest)) {
+            Logger::instance().warn("File upload rejected: invalid manifest (action=" + action +
+                                    ", count=" + std::to_string(manifest.size()) + ")");
+            ToastIPC::publishToast(stateDir_, ToastTone::Warning,
+                                   "無法傳輸複製的檔案", "檔案清單不符合傳輸限制", 3800);
             closeUploadHandles(opened);
             return false;
         }
@@ -311,6 +305,13 @@ private:
         };
         cleanOne(receivedRootDir("clipboard"));
         cleanOne(receivedRootDir("shelf"));
+        if (!stateDir_.empty()) {
+            std::error_code ec;
+            const std::filesystem::path imgDir = std::filesystem::path(stateDir_) / "ClipboardImages";
+            if (std::filesystem::exists(imgDir, ec)) {
+                std::filesystem::remove_all(imgDir, ec);
+            }
+        }
     }
 
     void workerLoop() {
