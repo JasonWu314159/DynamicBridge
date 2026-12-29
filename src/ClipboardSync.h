@@ -44,10 +44,23 @@ struct ValidatedUploadBatch {
     uint64_t totalBytes = 0;
 };
 
+struct ImageFingerprint {
+    uint64_t h1 = 0;
+    uint64_t h2 = 0;
+    uint64_t size = 0;
+
+    bool valid() const { return size > 0; }
+    bool operator==(const ImageFingerprint& o) const {
+        return size == o.size && h1 == o.h1 && h2 == o.h2;
+    }
+};
+
 struct CapturedClipboardImage {
     ValidatedLocalFile file;
     std::vector<uint8_t> pngBytes;
     std::vector<uint8_t> dibBytes;
+    ImageFingerprint pngFingerprint;
+    ImageFingerprint dibFingerprint;
 };
 
 class ClipboardSync {
@@ -274,11 +287,29 @@ public:
                IsClipboardFormatAvailable(CF_BITMAP) != FALSE;
     }
 
+    static ImageFingerprint computeFingerprint(const std::vector<uint8_t>& data) {
+        if (data.empty()) return {};
+        uint64_t h1 = 14695981039346656037ULL;
+        uint64_t h2 = 1099511628211ULL ^ 0x9E3779B97F4A7C15ULL;
+        for (uint8_t b : data) {
+            h1 ^= b;
+            h1 *= 1099511628211ULL;
+            h2 ^= b;
+            h2 *= 1099511628211ULL;
+        }
+        return ImageFingerprint{ h1, h2, static_cast<uint64_t>(data.size()) };
+    }
+
     /// Captures a clipboard image ("PNG" / CF_DIB / CF_BITMAP) to a PNG file under `<stateDir>/ClipboardImages`
     /// and returns the saved file metadata along with raw PNG and DIB bytes for multi-format clipboard re-write.
+    /// If `prevPngFp` or `prevDibFp` matches the captured image bytes, sets `*outIsDuplicate = true` and skips creating a new file.
     static std::optional<CapturedClipboardImage> captureClipboardImage(
         const std::string& stateDir,
-        std::string* outFailReason = nullptr) {
+        std::string* outFailReason = nullptr,
+        const ImageFingerprint* prevPngFp = nullptr,
+        const ImageFingerprint* prevDibFp = nullptr,
+        bool* outIsDuplicate = nullptr) {
+        if (outIsDuplicate) *outIsDuplicate = false;
         if (stateDir.empty()) {
             if (outFailReason) *outFailReason = "empty_state_dir";
             return std::nullopt;
@@ -291,24 +322,6 @@ public:
             if (outFailReason) *outFailReason = "mkdir_failed";
             return std::nullopt;
         }
-
-        pruneOldTempImages(imgDir, 16);
-
-        SYSTEMTIME st{};
-        GetLocalTime(&st);
-        char nameBuf[96]{};
-        std::snprintf(
-            nameBuf, sizeof(nameBuf),
-            "Screenshot_%04u%02u%02u_%02u%02u%02u_%03u.png",
-            static_cast<unsigned>(st.wYear),
-            static_cast<unsigned>(st.wMonth),
-            static_cast<unsigned>(st.wDay),
-            static_cast<unsigned>(st.wHour),
-            static_cast<unsigned>(st.wMinute),
-            static_cast<unsigned>(st.wSecond),
-            static_cast<unsigned>(st.wMilliseconds));
-        const std::string fileNameUtf8(nameBuf);
-        const std::filesystem::path outPath = imgDir / utf8ToWide(fileNameUtf8);
 
         if (!openClipboardWithRetry()) {
             if (outFailReason) *outFailReason = "open_clipboard_failed";
@@ -367,6 +380,37 @@ public:
 
         CloseClipboard();
 
+        result.pngFingerprint = computeFingerprint(result.pngBytes);
+        result.dibFingerprint = computeFingerprint(result.dibBytes);
+        const bool matchedRawDib = prevDibFp && prevDibFp->valid() &&
+                                   result.dibFingerprint.valid() &&
+                                   result.dibFingerprint == *prevDibFp;
+        const bool matchedRawPng = prevPngFp && prevPngFp->valid() &&
+                                   result.pngFingerprint.valid() &&
+                                   result.pngFingerprint == *prevPngFp;
+        if (matchedRawDib || matchedRawPng) {
+            if (outIsDuplicate) *outIsDuplicate = true;
+            return result;
+        }
+
+        pruneOldTempImages(imgDir, 16);
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        char nameBuf[96]{};
+        std::snprintf(
+            nameBuf, sizeof(nameBuf),
+            "Screenshot_%04u%02u%02u_%02u%02u%02u_%03u.png",
+            static_cast<unsigned>(st.wYear),
+            static_cast<unsigned>(st.wMonth),
+            static_cast<unsigned>(st.wDay),
+            static_cast<unsigned>(st.wHour),
+            static_cast<unsigned>(st.wMinute),
+            static_cast<unsigned>(st.wSecond),
+            static_cast<unsigned>(st.wMilliseconds));
+        const std::string fileNameUtf8(nameBuf);
+        const std::filesystem::path outPath = imgDir / utf8ToWide(fileNameUtf8);
+
         if (!result.pngBytes.empty()) {
             std::ofstream ofs(outPath, std::ios::binary | std::ios::trunc);
             if (!ofs.is_open()) {
@@ -407,6 +451,14 @@ public:
                         result.pngBytes.clear();
                     }
                 }
+            }
+            result.pngFingerprint = computeFingerprint(result.pngBytes);
+            if (prevPngFp && prevPngFp->valid() &&
+                result.pngFingerprint.valid() &&
+                result.pngFingerprint == *prevPngFp) {
+                std::filesystem::remove(outPath, ec);
+                if (outIsDuplicate) *outIsDuplicate = true;
+                return result;
             }
         } else {
             if (outFailReason) *outFailReason = "no_supported_image_format";

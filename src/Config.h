@@ -10,7 +10,7 @@
 
 namespace dh {
 
-inline constexpr const char* kAppVersion = "1.2.4";
+inline constexpr const char* kAppVersion = "1.2.5";
 
 // Modifier bitmasks shared by KeyBindingRule:
 // Mac source mods:     1 = Cmd, 2 = Ctrl, 4 = Opt/Alt, 8 = Shift

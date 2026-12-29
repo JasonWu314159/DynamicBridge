@@ -451,6 +451,7 @@ private:
         if (ClipboardSync::writeFileList(dl.paths, dl.expectedClipboardSeq)) {
             // Suppress echo so received files are never uploaded back to Mac
             lastClipboardSeq_ = GetClipboardSequenceNumber();
+            clearLastScreenshotState();
             ToastIPC::publishToast(stateDir_, ToastTone::Success,
                                    "已接收 " + std::to_string(count) + " 個檔案（可按 Ctrl+V 貼上）",
                                    summary, 4000);
@@ -478,8 +479,44 @@ private:
         if (ClipboardSync::writeUtf8Text(text)) {
             lastClipboardText_ = text;
             lastClipboardSeq_ = GetClipboardSequenceNumber();
+            clearLastScreenshotState();
             ToastIPC::publishToast(stateDir_, ToastTone::Clipboard, "已同步剪貼簿", "已接收來自 Mac 的文字內容", 3200);
         }
+    }
+
+    static std::wstring normalizePathForCompare(const std::wstring& path) {
+        std::wstring out;
+        out.reserve(path.size());
+        for (wchar_t c : path) {
+            if (c == L'/') c = L'\\';
+            else if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+            out.push_back(c);
+        }
+        return out;
+    }
+
+    bool isManagedClipboardImagePath(const std::wstring& rawPath) const {
+        if (rawPath.empty()) return false;
+        const std::wstring norm = normalizePathForCompare(rawPath);
+        if (!lastScreenshotPath_.empty() && norm == normalizePathForCompare(lastScreenshotPath_)) {
+            return true;
+        }
+        if (!stateDir_.empty()) {
+            const std::wstring prefix = normalizePathForCompare(
+                (std::filesystem::path(stateDir_) / "ClipboardImages").wstring()) + L"\\";
+            if (norm.size() > prefix.size() && norm.compare(0, prefix.size(), prefix) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void clearLastScreenshotState() {
+        lastScreenshotPngFp_ = {};
+        lastScreenshotDibFp_ = {};
+        lastScreenshotPath_.clear();
+        lastScreenshotPngBytes_.clear();
+        lastScreenshotDibBytes_.clear();
     }
 
     void pollOutboundClipboardIfNeeded() {
@@ -493,17 +530,31 @@ private:
 
         // Priority 1: CF_HDROP file clipboard (never send text paths if clipboard holds files!)
         if (ClipboardSync::hasFileList()) {
+            auto paths = ClipboardSync::readFileList();
+            if (!paths.has_value()) {
+                if (connected) {
+                    Logger::instance().warn("Clipboard CF_HDROP detected but readFileList returned empty");
+                }
+                return;
+            }
+            bool allManagedScreenshots = !paths->empty();
+            for (const auto& p : *paths) {
+                if (!isManagedClipboardImagePath(p)) {
+                    allManagedScreenshots = false;
+                    break;
+                }
+            }
+            if (allManagedScreenshots) {
+                Logger::instance().info("Clipboard CF_HDROP skipped: managed ClipboardImages screenshot");
+                return;
+            }
+            clearLastScreenshotState();
             if (!connected) return;
             if (!fileSessionActive_) {
                 Logger::instance().info("Clipboard CF_HDROP skipped: fileSession not active");
                 return;
             }
             if (fileSessionVersion_ < 2 && !isControlling_) {
-                return;
-            }
-            auto paths = ClipboardSync::readFileList();
-            if (!paths.has_value()) {
-                Logger::instance().warn("Clipboard CF_HDROP detected but readFileList returned empty");
                 return;
             }
             std::string failReason;
@@ -531,6 +582,7 @@ private:
         if (connected && config_.syncClipboardToMac) {
             auto text = ClipboardSync::readUtf8Text();
             if (text.has_value() && !text->empty()) {
+                clearLastScreenshotState();
                 if (*text == lastClipboardText_) {
                     return;
                 }
@@ -559,11 +611,30 @@ private:
                 return;
             }
             std::string imgErr;
-            auto captured = ClipboardSync::captureClipboardImage(stateDir_, &imgErr);
+            bool isDup = false;
+            auto captured = ClipboardSync::captureClipboardImage(
+                stateDir_, &imgErr, &lastScreenshotPngFp_, &lastScreenshotDibFp_, &isDup);
             if (!captured.has_value()) {
                 Logger::instance().warn("Clipboard image capture failed: " + imgErr);
                 return;
             }
+            if (isDup) {
+                Logger::instance().info("Duplicate screenshot clipboard ignored (matched fingerprint)");
+                std::error_code ec;
+                if (shouldAttachLocalPng && !lastScreenshotPath_.empty() &&
+                    std::filesystem::exists(lastScreenshotPath_, ec) && !ec) {
+                    const auto& dibRef = captured->dibBytes.empty() ? lastScreenshotDibBytes_ : captured->dibBytes;
+                    if (ClipboardSync::writeImageAndFile(lastScreenshotPath_, lastScreenshotPngBytes_, dibRef, seq)) {
+                        lastClipboardSeq_ = GetClipboardSequenceNumber();
+                    }
+                }
+                return;
+            }
+            lastScreenshotPngFp_ = captured->pngFingerprint;
+            lastScreenshotDibFp_ = captured->dibFingerprint;
+            lastScreenshotPath_ = captured->file.fullPath;
+            lastScreenshotPngBytes_ = captured->pngBytes;
+            lastScreenshotDibBytes_ = captured->dibBytes;
             if (shouldAttachLocalPng) {
                 const bool enhanced = ClipboardSync::writeImageAndFile(
                     captured->file.fullPath, captured->pngBytes, captured->dibBytes, seq);
@@ -1404,6 +1475,11 @@ private:
     double accumScrollY_ = 0.0;
     DWORD lastClipboardSeq_ = 0;
     std::string lastClipboardText_;
+    ImageFingerprint lastScreenshotPngFp_;
+    ImageFingerprint lastScreenshotDibFp_;
+    std::wstring lastScreenshotPath_;
+    std::vector<uint8_t> lastScreenshotPngBytes_;
+    std::vector<uint8_t> lastScreenshotDibBytes_;
 };
 
 } // namespace dh
